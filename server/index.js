@@ -38,6 +38,19 @@ function summary(r) {
   };
 }
 
+const awsFile = path.join(scanner.dataDir, 'aws.json');
+const awsCreds = () => { try { const c = JSON.parse(fs.readFileSync(awsFile, 'utf8')); return c.keyId && c.secret ? c : null; } catch { return null; } };
+const clampDays = (d) => Math.max(1, Math.min(30, Math.round(Number(d) || 7)));
+// A key in the body is used (and saved for next time once AWS accepts it); an empty body uses the saved one.
+function useCreds(b) {
+  const keyId = String(b.keyId || '').trim(), secret = String(b.secret || '').trim();
+  if (keyId && secret) return { keyId, secret };
+  const c = awsCreds();
+  if (!c) throw Object.assign(new Error('Paste your AWS access key ID and secret first'), { status: 400 });
+  return { keyId: c.keyId, secret: c.secret };
+}
+const saveCreds = (c) => fs.writeFileSync(awsFile, JSON.stringify(c), { mode: 0o600 });
+
 const routes = {
   'GET /api/status': () => ({
     progress: scanner.progress, running: scanner.running, followed: Object.keys(scanner.follows).length,
@@ -73,6 +86,23 @@ const routes = {
     if (b.mode === 'watch') return scanner.runStocksScan({ watch: true, hours: b.hours ?? 24 });
     return scanner.runStocksScan({ sampleMinutes: b.sampleMinutes ?? scanner.config.stocksScan.sampleMinutes, watch: !!b.watch, leaderboard: b.leaderboard !== false });
   },
+  // Hyperliquid's fill archive on S3. The key is kept only in data/aws.json on this computer and never sent back.
+  'GET /api/s3/creds': () => { const c = awsCreds(); return { saved: !!c, keyId: c ? `${c.keyId.slice(0, 4)}…${c.keyId.slice(-4)}` : null }; },
+  'POST /api/s3/estimate': async (req) => {
+    const b = await readBody(req);
+    const creds = useCreds(b);
+    const p = await scanner.s3Plan({ ...creds, days: clampDays(b.days) });
+    saveCreds(creds);
+    return { days: p.days, files: p.files.length, bytes: p.bytes, gb: p.gb, usd: p.usd, usdAfterFree: p.usdAfterFree };
+  },
+  'POST /api/s3/import': async (req) => {
+    const b = await readBody(req);
+    const creds = useCreds(b);
+    const r = await scanner.runS3Import({ ...creds, days: clampDays(b.days) });
+    if (r.started) saveCreds(creds);
+    return r;
+  },
+  'POST /api/s3/forget': () => { fs.rmSync(awsFile, { force: true }); return { saved: false }; },
   'POST /api/scan/stop': () => { scanner.stopRequested = true; return { stopping: true }; },
   'GET /api/signals': () => scanner.signalsView(),
   'GET /api/follows': () => scanner.followedList(),
@@ -122,7 +152,7 @@ async function handle(req, res) {
       res.end(data);
     });
   } catch (e) {
-    send(res, 500, { error: e.message });
+    send(res, e.status || 500, { error: e.message });
   }
 }
 

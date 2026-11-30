@@ -9,6 +9,7 @@ import { setMeta, classify, isStockEtf } from './assets.js';
 import { DEFAULT_CONFIG, mergeConfig, rankWallets, evaluateGates, stocksConfig } from './filters.js';
 import { tradeEvents, followedConsensus } from './consensus.js';
 import { PriceStore } from './prices.js';
+import { makeS3, plan, scanFile } from './s3import.js';
 
 const DAY = 86400e3;
 const num = (x) => Number(x || 0);
@@ -472,17 +473,17 @@ export class Scanner {
     const pool = new Map((this.stocksUniverse.pool || []).map((u) => [u.address, u]));
     for (const u of users) {
       const old = pool.get(u.address);
-      pool.set(u.address, old ? { ...old, ...u, n: old.n + u.n, ntl: old.ntl + u.ntl, coins: { ...old.coins, ...u.coins }, lastSeen: Math.max(old.lastSeen, u.lastSeen), lb: old.lb || u.lb } : u);
+      pool.set(u.address, old ? { ...old, ...u, n: old.n + u.n, ntl: old.ntl + u.ntl, coins: { ...old.coins, ...u.coins }, lastSeen: Math.max(old.lastSeen, u.lastSeen), lb: old.lb || u.lb, s3: old.s3 || u.s3 } : u);
     }
-    this.stocksUniverse.pool = [...pool.values()].sort((a, b) => (b.lb ? 1 : 0) - (a.lb ? 1 : 0) || b.ntl - a.ntl).slice(0, 20000);
+    this.stocksUniverse.pool = [...pool.values()].sort((a, b) => (b.lb ? 1 : 0) - (a.lb ? 1 : 0) || b.ntl - a.ntl).slice(0, 50000);
   }
 
-  // lbOnly: only wallets the leaderboard sweep found. Returns how many wallets were screened.
-  async screenStockPool(maxAgeHours, { lbOnly = false } = {}) {
+  // only: limit to some pool entries (e.g. the leaderboard sweep's). Returns how many wallets were screened.
+  async screenStockPool(maxAgeHours, { only = null } = {}) {
     const s = this.config.stocksScan;
     const screened = (this.stocksUniverse.screened ||= {});
     const fresh = (t) => t && Date.now() - t < maxAgeHours * 3600e3;
-    const todo = this.stocksUniverse.pool.filter((u) => (!lbOnly || u.lb) && !fresh(screened[u.address]?.at) && !fresh(this.analyses.get(u.address)?.scannedAt)).slice(0, s.maxCandidates);
+    const todo = this.stocksUniverse.pool.filter((u) => (!only || only(u)) && !fresh(screened[u.address]?.at) && !fresh(this.analyses.get(u.address)?.scannedAt)).slice(0, s.maxCandidates);
     this.progress = { ...this.progress, phase: 'Screening stock traders', total: todo.length, done: 0, screenedOut: 0 };
     for (const u of todo) {
       if (this.stopRequested) break;
@@ -529,7 +530,7 @@ export class Scanner {
         }
         if (mode === 'leaderboard') {
           // Screen everything the sweep found, 400 at a time, until none is left.
-          while (!this.stopRequested && await this.screenStockPool(maxAgeHours, { lbOnly: true }) > 0) { /* next batch */ }
+          while (!this.stopRequested && await this.screenStockPool(maxAgeHours, { only: (u) => u.lb }) > 0) { /* next batch */ }
           this.progress.phase = this.stopRequested ? 'stopped' : 'done';
           return;
         }
@@ -557,6 +558,54 @@ export class Scanner {
       }
     })();
     return { started: true };
+  }
+
+  // ---------- Import from Hyperliquid's fill archive on S3 (the user's AWS key pays the transfer) ----------
+  async s3Plan({ keyId, secret, days }) {
+    return plan(makeS3({ keyId, secret }), days);
+  }
+
+  // Downloads the latest `days` of hourly fill files, collects every wallet that traded a stock market, adds them
+  // to the search pool, then screens and analyses all of them (same checks as every other search).
+  async runS3Import({ keyId, secret, days = 7, maxAgeHours = this.config.stocksScan.maxAgeHours }) {
+    if (this.running) return { started: false, reason: 'a search or update is already running' };
+    const s3 = makeS3({ keyId, secret });
+    const p = await plan(s3, days); // fails fast on a bad key, before anything starts
+    if (!p.files.length) return { started: false, reason: 'no fill files found in the archive' };
+    this.running = true;
+    this.stopRequested = false;
+    this.progress = { phase: `Downloading ${p.files.length} hourly files (${p.gb.toFixed(1)} GB)`, job: 'stocks', mode: 's3', done: 0, total: p.files.length, current: null, errors: [], startedAt: Date.now(), bytes: 0, traders: 0 };
+    (async () => {
+      try {
+        await this.loadMeta();
+        this.stocksUniverse ||= {};
+        this.stocksUniverse.markets ||= await this.stockMarkets().catch(() => []);
+        const agg = new Map();
+        let fills = 0;
+        for (const f of p.files) {
+          if (this.stopRequested) break;
+          this.progress.current = f.key;
+          try { fills += scanFile(await s3.get(f.key), agg); } catch (e) { this.progress.errors.push(`${f.key}: ${e.message}`); }
+          this.progress.done++;
+          this.progress.bytes += f.size;
+          this.progress.traders = agg.size;
+          this.progress.phase = `Downloading hourly files: ${(this.progress.bytes / 1e9).toFixed(1)} of ${p.gb.toFixed(1)} GB, ${agg.size.toLocaleString()} stock traders so far`;
+        }
+        this.addToPool([...agg.values()].map((w) => ({ ...w, s3: true })));
+        this.stocksUniverse.lastS3 = { at: Date.now(), days: p.days, files: this.progress.done, bytes: this.progress.bytes, fills, traders: agg.size };
+        this.saveStocksUniverse();
+        const mine = new Set(agg.keys());
+        while (!this.stopRequested && await this.screenStockPool(maxAgeHours, { only: (u) => mine.has(u.address) }) > 0) { /* next batch */ }
+        this.progress.phase = this.stopRequested ? 'stopped' : 'done';
+      } catch (e) {
+        this.progress.phase = 'error';
+        this.progress.errors.push(e.message);
+      } finally {
+        this.progress.current = null;
+        this.running = false;
+      }
+    })();
+    return { started: true, files: p.files.length, gb: p.gb };
   }
 
   saveStocksUniverse() {
