@@ -862,6 +862,12 @@ async function openWallet(addr) {
 }
 $('#drawer-close').onclick = () => $('#drawer').classList.add('hidden');
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#drawer').classList.add('hidden'); });
+// Clicking anywhere outside the wallet panel closes it (a click on another wallet row opens that one instead).
+document.addEventListener('click', (e) => {
+  const d = $('#drawer');
+  if (d.classList.contains('hidden') || d.contains(e.target) || e.target.closest('tr.click, [data-w]')) return;
+  d.classList.add('hidden');
+});
 
 // ---------- tabs & boot ----------
 const TAB_ALIAS = { finalists: 'radar', feed: 'radar', copy: 'signals', traders: 'stocks', settings: 'filters' };
