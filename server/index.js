@@ -87,6 +87,9 @@ const routes = {
   },
   'POST /api/stocks/scan': async (req) => {
     const b = await readBody(req);
+    // body: {mode: 'leaderboard'} or {mode: 'watch', hours: 24}; older {watch, sampleMinutes} still works.
+    if (b.mode === 'leaderboard') return scanner.runStocksScan({ mode: 'leaderboard' });
+    if (b.mode === 'watch') return scanner.runStocksScan({ watch: true, hours: b.hours ?? 24 });
     return scanner.runStocksScan({ sampleMinutes: b.sampleMinutes ?? scanner.config.stocksScan.sampleMinutes, watch: !!b.watch, leaderboard: b.leaderboard !== false });
   },
   'GET /api/consensus': () => scanner.consensusView(),

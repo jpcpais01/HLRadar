@@ -543,10 +543,13 @@ const traderCols = (withFailed) => [
 // The search controls, shown on Traders and on Settings. refreshStatus() swaps them when the scan state changes.
 function searchInner(id) {
   const busy = STATUS?.running;
-  const job = busy && STATUS.progress.job === 'stocks';
-  if (job) return `<span class="muted">${STATUS.progress.watch ? 'Searching until stopped · ' : 'Searching · '}${esc(STATUS.progress.phase)} ${STATUS.progress.done}/${STATUS.progress.total}</span><button class="btn" data-stop>Stop</button>`;
-  return `<label class="muted" title="Keeps watching live stock trades and checking new wallets until you press Stop. Good to leave on overnight."><input type="checkbox" data-watch="${id}"/> keep searching</label>
-    <button class="btn primary" data-find="${id}" ${busy ? 'disabled' : ''}>Find traders</button><span class="muted" data-smsg="${id}" style="font-size:12px"></span>`;
+  const p = STATUS?.progress;
+  if (busy && p.job === 'stocks') {
+    const what = p.mode === 'leaderboard' ? 'Checking leaderboard' : p.until ? `Watching, ${Math.max(0, (p.until - Date.now()) / 3600e3).toFixed(1)}h left` : 'Searching';
+    return `<span class="muted" title="${esc(p.phase)} ${p.done}/${p.total}">${what} · ${p.done}/${p.total}</span><button class="btn" data-stop>Stop</button>`;
+  }
+  return `<button class="btn" data-find="${id}" data-kind="leaderboard" ${busy ? 'disabled' : ''} title="Checks every sizeable, profitable leaderboard wallet for stock trading, then analyses the ones that trade stocks. About 1 to 2 hours.">Check leaderboard</button>
+    <button class="btn primary" data-find="${id}" data-kind="watch" ${busy ? 'disabled' : ''} title="Checks the leaderboard, then watches every live stock trade for 24 hours and analyses each new wallet it sees. Finds traders who are not on the leaderboard or trade only now and then.">Watch 24 hours</button><span class="muted" data-smsg="${id}" style="font-size:12px"></span>`;
 }
 const searchControls = (id) => `<div class="search" data-search="${id}">${searchInner(id)}</div>`;
 function paintSearch() {
@@ -564,7 +567,7 @@ function bindSearch(el) {
     const id = b.dataset.find;
     b.disabled = true;
     try {
-      const r = await api('/api/stocks/scan', { method: 'POST', body: JSON.stringify({ watch: !!el.querySelector(`[data-watch="${id}"]`)?.checked }) });
+      const r = await api('/api/stocks/scan', { method: 'POST', body: JSON.stringify(b.dataset.kind === 'watch' ? { mode: 'watch', hours: 24 } : { mode: 'leaderboard' }) });
       if (!r.started) el.querySelector(`[data-smsg="${id}"]`).textContent = r.reason;
     } catch (e) { el.querySelector(`[data-smsg="${id}"]`).textContent = e.message; }
     await refreshStatus();
