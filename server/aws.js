@@ -31,23 +31,23 @@ export class S3 {
     Object.assign(this, { bucket, region, keyId, secret });
   }
 
-  async request(path, query = {}, { region = this.region, retry = true } = {}) {
+  async request(path, query = {}, { region = this.region, retry = true, method = 'GET' } = {}) {
     const host = `${this.bucket}.s3.${region}.amazonaws.com`;
     const amzDate = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
     const payloadHash = sha256('');
     const headers = { host, 'x-amz-date': amzDate, 'x-amz-content-sha256': payloadHash, 'x-amz-request-payer': 'requester' };
-    const authorization = signV4({ method: 'GET', path, query, headers, payloadHash, region, service: 's3', keyId: this.keyId, secret: this.secret });
+    const authorization = signV4({ method, path, query, headers, payloadHash, region, service: 's3', keyId: this.keyId, secret: this.secret });
     const qs = Object.keys(query).sort().map((k) => `${enc(k)}=${enc(String(query[k]))}`).join('&');
     const { host: _h, ...send } = headers;
-    const res = await fetch(`https://${host}${path.split('/').map(enc).join('/')}${qs ? `?${qs}` : ''}`, { headers: { ...send, authorization } });
+    const res = await fetch(`https://${host}${path.split('/').map(enc).join('/')}${qs ? `?${qs}` : ''}`, { method, headers: { ...send, authorization } });
     // Wrong region: S3 says which one to use.
     const actual = res.headers.get('x-amz-bucket-region');
-    if (!res.ok && retry && actual && actual !== region) { this.region = actual; return this.request(path, query, { region: actual, retry: false }); }
+    if (!res.ok && retry && actual && actual !== region) { this.region = actual; return this.request(path, query, { region: actual, retry: false, method }); }
     if (!res.ok) {
       const body = await res.text().catch(() => '');
-      const code = body.match(/<Code>([^<]+)/)?.[1] || res.status;
+      const code = body.match(/<Code>([^<]+)/)?.[1] || (res.status === 403 ? 'AccessDenied' : res.status === 404 ? 'NotFound' : res.status);
       const msg = body.match(/<Message>([^<]+)/)?.[1] || res.statusText;
-      throw new Error(`AWS ${code}: ${msg}`);
+      throw Object.assign(new Error(`AWS ${code}: ${msg}`), { code, status: res.status });
     }
     return res;
   }
@@ -67,6 +67,17 @@ export class S3 {
       token = /<IsTruncated>true/.test(xml) ? unxml(xml.match(/<NextContinuationToken>([^<]+)/)?.[1] || '') : null;
     } while (token);
     return { prefixes, files };
+  }
+
+  // Size of one object, or null if it doesn't exist. Needs only s3:GetObject.
+  async head(key) {
+    try {
+      const res = await this.request(`/${key}`, {}, { method: 'HEAD' });
+      return Number(res.headers.get('content-length') || 0);
+    } catch (e) {
+      if (e.status === 404) return null;
+      throw e;
+    }
   }
 
   async get(key) {

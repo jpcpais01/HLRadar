@@ -15,22 +15,55 @@ export const FREE_GB_PER_MONTH = 100; // AWS's free data transfer out per accoun
 
 export const makeS3 = ({ keyId, secret }) => new S3({ bucket: BUCKET, region: REGION, keyId, secret });
 
-// Day folders (YYYYMMDD/) under the prefix, oldest first. Looks one level deeper too (e.g. hourly/YYYYMMDD/).
-export async function listDays(s3) {
-  const top = await s3.list(PREFIX);
-  let days = top.prefixes.filter((p) => /\/\d{8}\/$/.test(p));
-  if (!days.length) for (const sub of top.prefixes) days.push(...(await s3.list(sub)).prefixes.filter((p) => /\/\d{8}\/$/.test(p)));
-  return days.map((prefix) => ({ prefix, day: prefix.match(/(\d{8})\/$/)[1] })).sort((a, b) => a.day.localeCompare(b.day));
+export const HOURLY = `${PREFIX}hourly/`; // node_fills_by_block/hourly/YYYYMMDD/H.lz4 (hours not zero-padded)
+
+const ymd = (t) => new Date(t).toISOString().slice(0, 10).replace(/-/g, '');
+
+export const ACCESS_HELP = 'AWS refused this key (AccessDenied). In AWS: IAM > Users > your user > Permissions must list AmazonS3ReadOnlyAccess (or s3:GetObject and s3:ListBucket on hl-mainnet-node-data), and the access key must be Active. A brand-new AWS account can take a few minutes to activate: try again shortly.';
+
+// One day's hourly files. Lists the day folder; if the bucket won't let us list, asks for each hour's size instead
+// (that needs only s3:GetObject). Without list rights S3 answers 403 for a missing file too, so a 403 counts as
+// "missing" only once another file of the same run was readable.
+async function dayFiles(s3, day, state) {
+  const prefix = `${HOURLY}${day}/`;
+  if (state.canList) {
+    try {
+      const files = (await s3.list(prefix, { delimiter: null })).files.filter((f) => f.key.endsWith('.lz4'));
+      state.ok = true;
+      return files.map((f) => ({ ...f, day }));
+    } catch (e) {
+      if (e.code !== 'AccessDenied') throw e;
+      state.canList = false;
+    }
+  }
+  const out = [];
+  await Promise.all(Array.from({ length: 24 }, async (_, h) => {
+    const key = `${prefix}${h}.lz4`;
+    try {
+      const size = await s3.head(key);
+      if (size != null) { out.push({ key, size, day }); state.ok = true; }
+    } catch (e) {
+      if (e.code !== 'AccessDenied') throw e;
+      state.denied = true;
+    }
+  }));
+  return out;
 }
 
-// The files of the latest `n` complete-or-current days, with their total size.
-export async function plan(s3, n) {
-  const days = (await listDays(s3)).slice(-n);
+// The files of the latest `n` days that have any (today included), with their total size.
+export async function plan(s3, n, now = Date.now()) {
+  const state = { canList: true, ok: false, denied: false };
+  const days = [];
   const files = [];
-  for (const d of days) files.push(...(await s3.list(d.prefix, { delimiter: null })).files.filter((f) => f.key.endsWith('.lz4')).map((f) => ({ ...f, day: d.day })));
+  for (let back = 0; days.length < n && back < n + 3; back++) {
+    const day = ymd(now - back * 86400e3);
+    const f = await dayFiles(s3, day, state);
+    if (f.length) { days.unshift(day); files.push(...f); }
+  }
+  if (!state.ok && state.denied) throw Object.assign(new Error(ACCESS_HELP), { code: 'AccessDenied', status: 403 });
   files.sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
   const bytes = files.reduce((s, f) => s + f.size, 0);
-  return { days: days.map((d) => d.day), files, bytes, ...cost(bytes) };
+  return { days, files, bytes, listed: state.canList, ...cost(bytes) };
 }
 
 export function cost(bytes) {
