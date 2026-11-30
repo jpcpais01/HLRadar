@@ -120,7 +120,8 @@ async function handle(req, res) {
     let m = url.pathname.match(/^\/api\/wallet\/(0x[0-9a-fA-F]{40})$/);
     if (m && req.method === 'GET') {
       const addr = m[1].toLowerCase();
-      const { rows } = scanner.ranking();
+      // Judged by the Traders checks (stocksGates), which is what the dashboard is for.
+      const { rows } = scanner.stocksRanking();
       const r = rows.find((x) => x.metrics.address === addr);
       if (!r) return send(res, 404, { error: 'not analysed yet' });
       return send(res, 200, { ...r, rank: rows.indexOf(r) + 1, live: scanner.live.positions[addr] || r.positions });
@@ -128,7 +129,8 @@ async function handle(req, res) {
     m = url.pathname.match(/^\/api\/wallet\/(0x[0-9a-fA-F]{40})\/scan$/);
     if (m && req.method === 'POST') {
       await scanner.loadMeta();
-      const a = await scanner.analyzeWallet(m[1], { source: 'manual' });
+      // Full history every time: a wallet someone typed in is worth the whole download.
+      const a = await scanner.analyzeWallet(m[1], { source: 'manual' }, { twoPass: false });
       await scanner.checkFunders();
       scanner.computeEntities();
       return send(res, 200, { ok: true, address: a.metrics.address });

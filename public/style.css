@@ -238,3 +238,5 @@ details.fold details.fold > summary { font-size: 15px; }
 .lf { display: flex; gap: 14px; align-items: baseline; padding: 6px 12px; border-radius: 10px; border: 1px solid var(--line); font-size: 13px; }
 .lf.flash { animation: flash 3s ease-out; }
 @keyframes flash { 0% { background: rgba(76, 242, 196, .18); border-color: rgba(76, 242, 196, .6); } 100% { background: transparent; } }
+.check { display: flex; gap: 8px; align-items: center; }
+.check .inp { width: 260px; flex: none; }

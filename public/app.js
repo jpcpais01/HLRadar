@@ -574,6 +574,7 @@ function bindSearch(el) {
   el.querySelectorAll('[data-stop]').forEach((b) => b.onclick = async () => { b.disabled = true; await api('/api/scan/stop', { method: 'POST' }); await refreshStatus(); renderStocks(); });
 }
 
+let CHECKING = false;
 async function renderStocks(st) {
   const el = $('#tab-stocks');
   const s = st || await api('/api/stocks');
@@ -585,9 +586,11 @@ async function renderStocks(st) {
   // One list: core first, then extended, each by skill score.
   const list = [...s.finalists].sort((a, b) => (a.tier === b.tier ? b.score - a.score : a.tier === 'core' ? -1 : 1));
   const others = s.rows.filter((r) => !r.tier && (r.stocks?.share ?? 0) >= Math.max(0.4, sg.stocks.minShare - 0.2) && r.failed.length <= 2);
+  const typed = $('#chkaddr')?.value || '', msg = $('#chkmsg')?.textContent || ''; // survive the periodic refresh
   el.innerHTML = `${pageHead({ label: 'traders', title: 'Stock traders <em>to copy</em>',
       lede: `Hyperliquid wallets that put at least ${pct(sg.stocks.minShare, 0)} of their trading into stocks, indices and ETFs, hold ${hold(sg.style.minMedianHoldHours)} to ${hold(sg.style.maxMedianHoldHours)}, and pass every skill check. Follow the ones you like; their trades show up in Copy.`,
-      actions: searchControls('t') })}
+      actions: `<div class="check" title="Paste any wallet address to download its full history and run every check on it. Takes about a minute."><input id="chkaddr" class="inp" placeholder="Check a wallet: 0x…"/><button class="btn" id="chk">Check</button></div>${searchControls('t')}` })}
+    <div id="chkmsg" class="muted" style="margin:-14px 0 14px;font-size:13px"></div>
     <div class="card" id="sfin"></div>
     <details class="fold" data-fold="near" ${FOLDS.has('near') ? 'open' : ''}><summary title="Trade mostly stocks but miss 1 or 2 checks. Hover a red chip to see why.">Almost made it <span class="muted">(${others.length})</span></summary><div class="card" id="soth"></div></details>
     <details class="fold" data-fold="how" ${FOLDS.has('how') ? 'open' : ''}><summary title="Traders are found two ways: leaderboard wallets with money on the stock markets, and wallets seen trading stocks live. Each one is then checked on its full history.">How these were picked</summary>
@@ -607,6 +610,22 @@ async function renderStocks(st) {
     empty: 'No traders pass yet. Press "Find traders" (takes 1 to 2 hours), or loosen the checks in Settings.' });
   table($('#soth'), others, traderCols(true), { sortKey: 'stPnl', onClick: (r) => openWallet(r.address) });
   bindSearch(el);
+  $('#chkaddr').value = typed;
+  $('#chkmsg').textContent = msg;
+  if (CHECKING) $('#chk').disabled = true;
+  const check = async () => {
+    const a = $('#chkaddr').value.trim();
+    if (!/^0x[0-9a-fA-F]{40}$/.test(a)) { $('#chkmsg').textContent = 'That is not a wallet address (0x followed by 40 characters).'; return; }
+    $('#chk').disabled = true;
+    CHECKING = true;
+    $('#chkmsg').textContent = 'Downloading its history and running the checks (about a minute)…';
+    try { await api(`/api/wallet/${a}/scan`, { method: 'POST' }); $('#chkmsg').textContent = ''; openWallet(a.toLowerCase()); loadAll(); }
+    catch (e) { $('#chkmsg').textContent = e.message; }
+    CHECKING = false;
+    if ($('#chk')) $('#chk').disabled = false;
+  };
+  $('#chk').onclick = check;
+  $('#chkaddr').onkeydown = (e) => { if (e.key === 'Enter') check(); };
 }
 
 // ---------- Trade feed ----------
@@ -740,7 +759,7 @@ async function openWallet(addr) {
   body.innerHTML = `
     <h2 style="margin-right:40px"><span class="mono">${esc(m.address)}</span> ${w.meta?.displayName ? `<span class="muted">${esc(w.meta.displayName)}</span>` : ''}</h2>
     <div style="margin:-4px 0 10px"><button class="btn follow" data-follow="${m.address}">${FOLLOWS.has(m.address) ? '★ Following' : '☆ Follow'}</button></div>
-    <div class="muted" style="margin:-6px 0 12px">Rank #${w.rank} · ${w.failed.length ? `fails ${w.failed.length} gate(s)` : '<span class="pos">passes all gates</span>'} ·
+    <div class="muted" style="margin:-6px 0 12px">${w.failed.length ? `<span class="neg">misses ${w.failed.length} check${w.failed.length > 1 ? 's' : ''}</span> (see Gates below)` : w.tier ? '<span class="pos">passes every check</span>' : 'passes every check but ranks outside the list'} ·
       <a href="https://app.hyperliquid.xyz/explorer/address/${m.address}" target="_blank" rel="noopener">HL explorer</a> ·
       <a href="https://hypurrscan.io/address/${m.address}" target="_blank" rel="noopener">Hypurrscan</a> · scanned ${ago(w.scannedAt)}</div>
     <div class="grid cols-4">
