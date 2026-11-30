@@ -5,7 +5,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 async function api(path, opts = {}) {
   const res = await fetch(path, { ...opts, headers: { 'Content-Type': 'application/json' } });
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error || res.statusText);
+  if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { data });
   return data;
 }
 
@@ -577,7 +577,9 @@ const PLAIN = [
 ];
 const LUCK = [['Strict', 0.5], ['Normal', 0.3], ['Loose', 0.15]];
 
-let S3SAVED = null, S3LAST = '';
+let S3SAVED = null, S3LAST = '', S3DETAIL = '';
+// AWS's own words for a refused call: code, message, the request and region, and AWS's request id.
+const awsBox = (a) => !a ? '' : `<div class="mono">${esc(a.code)} (HTTP ${a.status}): ${esc(a.message)}</div><div class="mono muted">${esc(a.method)} ${esc(a.url)} · region ${esc(a.region)}${a.requestId ? ` · request id ${esc(a.requestId)}` : ''}</div>`;
 async function renderFilters() {
   if (S3SAVED === null) S3SAVED = (await api('/api/s3/creds').catch(() => ({}))).keyId || '';
   const el = $('#tab-filters');
@@ -618,10 +620,12 @@ async function renderFilters() {
         <label><span>Days</span><select data-watch="1" id="s3days">${[1, 2, 3, 4, 5, 6, 7, 14, 30].map((d) => `<option ${d === 7 ? 'selected' : ''}>${d}</option>`).join('')}</select></label>
       </div>
       <div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button class="btn" id="s3test" title="Three tiny calls (well under a cent): who the key belongs to, listing yesterday's folder, and reading 1 KB of one file. Shows exactly where AWS says no.">Test key</button>
         <button class="btn" id="s3est" title="Lists the files only (costs a fraction of a cent). Shows the download size and price.">Estimate</button>
         <button class="btn primary" id="s3go" disabled title="Downloads the files and adds every stock trader to the search.">Download and check</button>
         <span id="s3msg" class="muted" style="font-size:13px">${S3LAST}</span>
       </div>
+      <div id="s3detail" class="s3detail">${S3DETAIL}</div>
     </div>
 
     <details class="fold" data-fold="adv" ${FOLDS.has('adv') ? 'open' : ''}><summary title="Every check behind the Traders list, and the search settings.">Advanced</summary>
@@ -666,18 +670,34 @@ async function renderFilters() {
   };
   const s3body = () => JSON.stringify({ keyId: $('#s3key').value, secret: $('#s3secret').value, days: Number($('#s3days').value) });
   const s3msg = (t) => { S3LAST = t; $('#s3msg').innerHTML = t; };
+  const s3detail = (h) => { S3DETAIL = h; $('#s3detail').innerHTML = h; };
+  const s3err = (err) => { s3msg(`<span class="neg">${esc(err.message)}</span>`); s3detail(awsBox(err.data?.aws)); };
+  $('#s3test').onclick = async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true;
+    s3msg('Testing…');
+    s3detail('');
+    try {
+      const r = await api('/api/s3/test', { method: 'POST', body: s3body() });
+      const bad = r.steps.filter((x) => !x.ok).length;
+      s3msg(bad ? `<span class="neg">${bad} of ${r.steps.length} checks failed</span>` : '<span class="pos">The key works</span>');
+      s3detail(r.steps.map((x) => `<div class="s3step"><b class="${x.ok ? 'pos' : 'neg'}">${x.ok ? '✓' : '✗'}</b> ${esc(x.name)}<div class="muted">${x.aws ? awsBox(x.aws) : esc(x.detail)}</div></div>`).join(''));
+    } catch (err) { s3err(err); }
+    b.disabled = false;
+  };
   $('#s3days').onchange = () => { $('#s3go').disabled = true; s3msg(''); };
   $('#s3est').onclick = async (e) => {
     const b = e.currentTarget;
     b.disabled = true;
     s3msg('Listing files…');
+    s3detail('');
     try {
       const r = await api('/api/s3/estimate', { method: 'POST', body: s3body() });
       S3SAVED = S3SAVED || 'key';
       const usd = (v) => `$${v > 0 && v < 0.01 ? '0.01' : v.toFixed(2)}`;
       s3msg(`<b>${r.files}</b> files, <b>${r.gb.toFixed(1)} GB</b> (${r.days[0]} to ${r.days[r.days.length - 1]}). About <b>${usd(r.usd)}</b>, or <b>${usd(r.usdAfterFree)}</b> within AWS's free 100 GB a month.`);
       $('#s3go').disabled = !r.files || !!STATUS?.running;
-    } catch (err) { s3msg(`<span class="neg">${esc(err.message)}</span>`); }
+    } catch (err) { s3err(err); }
     b.disabled = false;
   };
   $('#s3go').onclick = async (e) => {
@@ -685,7 +705,7 @@ async function renderFilters() {
     try {
       const r = await api('/api/s3/import', { method: 'POST', body: s3body() });
       s3msg(r.started ? 'Started. Progress shows at the top.' : `<span class="neg">${esc(r.reason)}</span>`);
-    } catch (err) { s3msg(`<span class="neg">${esc(err.message)}</span>`); }
+    } catch (err) { s3err(err); }
     await refreshStatus();
     paintSearch();
   };

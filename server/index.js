@@ -7,6 +7,7 @@ import { Scanner } from './scanner.js';
 import { GATE_INFO, SCORE_WEIGHTS, DEFAULT_CONFIG } from './filters.js';
 import { CLASSES } from './assets.js';
 import { LiveStream } from './stream.js';
+import { testKey, awsDetail } from './s3import.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const PORT = Number(process.env.PORT || 8787);
@@ -102,6 +103,12 @@ const routes = {
     if (r.started) saveCreds(creds);
     return r;
   },
+  'POST /api/s3/test': async (req) => {
+    const creds = useCreds(await readBody(req));
+    const r = await testKey(creds);
+    if (r.steps[0].ok) saveCreds(creds);
+    return r;
+  },
   'POST /api/s3/forget': () => { fs.rmSync(awsFile, { force: true }); return { saved: false }; },
   'POST /api/scan/stop': () => { scanner.stopRequested = true; return { stopping: true }; },
   'GET /api/signals': () => scanner.signalsView(),
@@ -152,7 +159,7 @@ async function handle(req, res) {
       res.end(data);
     });
   } catch (e) {
-    send(res, e.status || 500, { error: e.message });
+    send(res, e.status || 500, { error: e.message, ...(e.aws ? { aws: e.aws } : e.url ? awsDetail(e) : {}) });
   }
 }
 
