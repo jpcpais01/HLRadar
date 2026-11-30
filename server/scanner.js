@@ -109,7 +109,7 @@ export class Scanner {
   // ---------- Stage 1: quick screen (portfolio + positions, ~22 weight per wallet) ----------
   // Drops wallets that would fail cheap gates before spending ~600 weight on their fills and orders.
   async quickScreen(c, { stocks = false } = {}) {
-    const g = this.config.gates;
+    const g = stocks ? stocksConfig(this.config).gates : this.config.gates;
     const [portfolio, state] = await Promise.all([this.hl.portfolio(c.address), this.hl.clearinghouseState(c.address)]);
     const all = (portfolio || []).find((p) => p[0] === 'perpAllTime' || p[0] === 'allTime')?.[1];
     const firstTs = all?.accountValueHistory?.[0]?.[0] ?? Date.now();

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { buildTrades, closingEvents, exposureProfile, tpslAnalysis, flowAnalysis, computeMetrics } from '../server/analyze.js';
 import * as S from '../server/stats.js';
 import { classify, isStockEtf } from '../server/assets.js';
-import { DEFAULT_CONFIG, rankWallets, evaluateGates, stocksConfig } from '../server/filters.js';
+import { DEFAULT_CONFIG, rankWallets, evaluateGates, stocksConfig, mergeConfig } from '../server/filters.js';
 import { consensus, tradeEvents, clusterAlerts, followedConsensus, tightestWindow } from '../server/consensus.js';
 import { markToMarket, mergeCandles, neededPriceRanges } from '../server/mtm.js';
 
@@ -185,6 +185,10 @@ test('stocks tab: stock/ETF trader passes the stocks gate, crypto trader with th
   assert.ok(rows.find((r) => r.metrics.address === b.metrics.address).failed.includes('stocks'));
   // Stocks tab allows multi-week holds; the main radar stops at 7 days.
   assert.equal(stocksConfig(DEFAULT_CONFIG).gates.style.maxMedianHoldHours, 504);
+  // Traders settings are their own: changing them doesn't touch the all-asset radar, and vice versa.
+  const cfg = mergeConfig(DEFAULT_CONFIG, { stocksGates: { drawdown: { maxDrawdown: 0.1 } }, gates: { drawdown: { maxDrawdown: 0.5 } } });
+  assert.equal(stocksConfig(cfg).gates.drawdown.maxDrawdown, 0.1);
+  assert.equal(cfg.gates.drawdown.maxDrawdown, 0.5);
   assert.equal(classify('para:TOTAL2'), 'major');
   assert.ok(isStockEtf(classify('xyz:SP500')) && isStockEtf(classify('xyz:TSLA')) && !isStockEtf(classify('xyz:GOLD')));
 });
