@@ -450,7 +450,10 @@ export class Scanner {
     const fills = Object.fromEntries(wallets.map((w) => [w.address, this.live.fills[w.address] || []]));
     const events = tradeEvents(fills, info, this.config.signals);
     const view = followedConsensus(wallets, this.live.positions, this.live.openTimes, events, this.live.market, this.config.signals);
-    return { ...view, followed: list, events, updatedAt: this.live.updatedAt };
+    const marks = {};
+    for (const e of events) if (this.live.market[e.coin]) marks[e.coin] = this.live.market[e.coin].mark;
+    const positions = Object.fromEntries(wallets.map((w) => [w.address, (this.live.positions[w.address] || []).map((p) => ({ ...p, opened: this.live.openTimes[w.address]?.[p.coin] ?? null }))]));
+    return { ...view, followed: list, events, marks, positions, updatedAt: this.live.updatedAt };
   }
 
   consensusView() {

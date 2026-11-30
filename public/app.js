@@ -224,7 +224,65 @@ function signalCard(r, win) {
   </div>`;
 }
 
-// ---------- Signals: consensus of followed wallets ----------
+// ---------- Signals: consensus of followed wallets, or copy mode (every trade) ----------
+let SIG_MODE = (() => { try { return localStorage.getItem('hlr.sigMode') || 'consensus'; } catch { return 'consensus'; } })();
+let COPY_FILTER = { wallet: '', kind: '', minUsd: 0 };
+
+function renderCopy(el, c, head) {
+  const holding = (addr, coin, side) => (c.positions[addr] || []).some((p) => p.coin === coin && p.side === side);
+  const ev = c.events;
+  const allPos = Object.entries(c.positions).flatMap(([address, ps]) => ps.map((p) => ({ ...p, address, equity: c.followed.find((w) => w.address === address)?.accountValue })));
+  const opens = ev.filter((e) => e.kind === 'open').length;
+  el.innerHTML = `${head}
+    <div class="grid cols-4" style="margin-top:14px">
+      <div class="card kpi"><div class="v">${ev.length}</div><div class="l">trades in the last ${c.freshHours}h (${opens} opens/adds, ${ev.length - opens} closes)</div></div>
+      <div class="card kpi"><div class="v">${new Set(ev.map((e) => e.address)).size} / ${c.nWallets}</div><div class="l">followed wallets that traded</div></div>
+      <div class="card kpi"><div class="v">${allPos.length}</div><div class="l">open positions across followed wallets</div></div>
+      <div class="card kpi"><div class="v">${usd(allPos.reduce((s, p) => s + p.notional, 0))}</div><div class="l">total open notional</div></div>
+    </div>
+    <h2>Trade feed</h2>
+    <div class="filters">
+      <select id="cwallet"><option value="">All followed wallets</option>${c.followed.map((w) => `<option value="${w.address}" ${COPY_FILTER.wallet === w.address ? 'selected' : ''}>${short(w.address)}${w.name ? ` ${esc(w.name)}` : ''}</option>`).join('')}</select>
+      <select id="ckind"><option value="">Opens and closes</option><option value="open" ${COPY_FILTER.kind === 'open' ? 'selected' : ''}>Opens/adds only</option><option value="close" ${COPY_FILTER.kind === 'close' ? 'selected' : ''}>Closes only</option></select>
+      <label class="muted">min size $ <input id="cmin" type="number" step="1000" value="${COPY_FILTER.minUsd || ''}" placeholder="0" class="inp" style="width:110px"/></label>
+    </div>
+    <div class="card" id="cfeed"></div>
+    <h2>Open positions now</h2>
+    <div class="card" id="cpos"></div>`;
+  const draw = () => {
+    const rows = ev.filter((e) => (!COPY_FILTER.wallet || e.address === COPY_FILTER.wallet) && (!COPY_FILTER.kind || e.kind === COPY_FILTER.kind) && e.notional >= (COPY_FILTER.minUsd || 0));
+    table($('#cfeed'), rows, [
+      { key: 'time', label: 'When', l: true, fmt: (e) => `${when(e.time)} <span class="muted">${ago(e.time)}</span>` },
+      { key: 'address', label: 'Wallet', l: true, fmt: (e) => `${star(e.address)} ${walletLink(e.address)}` },
+      { key: 'coin', label: 'Asset', l: true, fmt: (e) => `<b>${coinName(e.coin)}</b>` },
+      { key: 'kind', label: 'Action', fmt: (e) => `${e.kind === 'open' ? (e.flip ? 'Flip to' : 'Open/add') : 'Close'} ${sideChip(e.side)}` },
+      { key: 'notional', label: 'Size', fmt: (e) => usd(e.notional) },
+      { key: 'equityPct', label: '% equity', fmt: (e) => pct(e.equityPct, 0) },
+      { key: 'avgPx', label: 'Avg px', fmt: (e) => f2(e.avgPx, 4) },
+      { key: 'mark', label: 'Mark now', fmt: (e) => f2(c.marks[e.coin], 4), sort: (e) => c.marks[e.coin] },
+      { key: 'move', label: 'Since', fmt: (e) => { const m = c.marks[e.coin] && e.avgPx ? e.side * (c.marks[e.coin] / e.avgPx - 1) : null; return e.kind === 'open' && isNum(m) ? `<span class="${sgn(m)}">${m >= 0 ? '+' : ''}${pct(m, 2)}</span>` : ''; }, tip: 'for opens: price move since their avg fill, + = in their favour' },
+      { key: 'pnl', label: 'Realized', fmt: (e) => (e.kind === 'close' ? usd(e.pnl) : ''), cls: (e) => (e.kind === 'close' ? sgn(e.pnl) : '') },
+      { key: 'held', label: 'Still in', fmt: (e) => (e.kind === 'open' ? (holding(e.address, e.coin, e.side) ? '<span class="chip long">holding</span>' : '<span class="chip">closed</span>') : ''), sort: (e) => (e.kind === 'open' ? +holding(e.address, e.coin, e.side) : -1) },
+    ], { sortKey: 'time', onClick: (e) => openWallet(e.address), empty: `No trades by followed wallets in the last ${c.freshHours}h (or positions not refreshed yet).` });
+  };
+  draw();
+  $('#cwallet').onchange = (e) => { COPY_FILTER.wallet = e.target.value; draw(); };
+  $('#ckind').onchange = (e) => { COPY_FILTER.kind = e.target.value; draw(); };
+  $('#cmin').oninput = (e) => { COPY_FILTER.minUsd = Number(e.target.value) || 0; draw(); };
+  table($('#cpos'), allPos, [
+    { key: 'address', label: 'Wallet', l: true, fmt: (p) => `${star(p.address)} ${walletLink(p.address)}` },
+    { key: 'coin', label: 'Asset', l: true, fmt: (p) => `<b>${coinName(p.coin)}</b>` },
+    { key: 'side', label: 'Side', fmt: (p) => sideChip(p.side) },
+    { key: 'notional', label: 'Notional', fmt: (p) => usd(p.notional) },
+    { key: 'exposure', label: 'x Equity', fmt: (p) => (p.equity ? `${f2(p.notional / p.equity, 2)}x` : '–'), sort: (p) => (p.equity ? p.notional / p.equity : null) },
+    { key: 'entryPx', label: 'Entry', fmt: (p) => f2(p.entryPx, 4) },
+    { key: 'markPx', label: 'Mark', fmt: (p) => f2(p.markPx, 4) },
+    { key: 'uPnl', label: 'Open PnL', fmt: (p) => usd(p.uPnl), cls: (p) => sgn(p.uPnl) },
+    { key: 'leverage', label: 'Lev', fmt: (p) => `${p.leverage}x` },
+    { key: 'opened', label: 'Opened', fmt: (p) => (p.opened ? `${when(p.opened)} <span class="muted">${ago(p.opened)}</span>` : '–') },
+  ], { sortKey: 'opened', empty: 'Followed wallets hold nothing right now.' });
+}
+
 async function renderSignals(sig) {
   const el = $('#tab-signals');
   const c = sig || await api('/api/signals');
@@ -236,8 +294,10 @@ async function renderSignals(sig) {
   const estMin = Math.max(1, Math.ceil((stale * 800) / (CONFIG.scan.weightPerMinute || 1000)));
   const busy = STATUS?.running;
   const refreshBtn = `<button class="btn primary" id="frefresh" ${!c.followed.length || busy ? 'disabled' : ''} title="Re-runs the full analysis (fills, gates, skill score) for followed wallets scanned over ${CONFIG.signals.reanalyzeAfterHours ?? 1}h ago, then refreshes their positions. Uses the same rate limiter as the scan.">${busy && STATUS.progress.job === 'followed' ? `${esc(STATUS.progress.phase)} ${STATUS.progress.done}/${STATUS.progress.total}…` : `Re-analyse & refresh followed (${c.followed.length})`}</button>`;
-  const head = `<div class="sighead"><div><h2 style="margin:0">Followed wallets: consensus</h2>
-      <p class="sub" style="margin:4px 0 0">A signal is 2+ independent followed traders holding the same asset on the same side right now (wallets linked by funding count as one trader). <b>Clustered entry</b> means at least 2 of them got in within ${win} minutes of each other. Conflicts show who is on the other side.</p></div>
+  const copy = SIG_MODE === 'copy';
+  const modeToggle = `<div class="seg" role="tablist"><button data-mode="consensus" class="${copy ? '' : 'active'}">Consensus</button><button data-mode="copy" class="${copy ? 'active' : ''}">Copy mode</button></div>`;
+  const head = `<div class="sighead"><div><div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><h2 style="margin:0">Followed wallets: ${copy ? 'every trade' : 'consensus'}</h2>${modeToggle}</div>
+      ${copy ? `<p class="sub" style="margin:4px 0 0">Every open, add, close and flip by the wallets you follow in the last ${c.freshHours}h, newest first, plus everything they hold now. No agreement needed: this is the raw feed to copy from.</p>` : `<p class="sub" style="margin:4px 0 0">A signal is 2+ independent followed traders holding the same asset on the same side right now (wallets linked by funding count as one trader). <b>Clustered entry</b> means at least 2 of them got in within ${win} minutes of each other. Conflicts show who is on the other side.</p>`}</div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${refreshBtn}<span id="fmsg" class="muted" style="font-size:12px">${c.followed.length ? (stale ? `${stale} to re-analyse, about ${estMin} min at the HL rate limit` : 'all analysed recently; positions only') : ''}</span></div></div>`;
   if (!c.followed.length) {
     const rank = await api('/api/ranking');
@@ -247,6 +307,8 @@ async function renderSignals(sig) {
       <div style="display:flex;gap:8px;flex-wrap:wrap">${core.length ? `<button class="btn primary" id="followcore">Follow the top ${Math.min(10, core.length)} core finalists</button>` : ''}
       <input id="faddr" placeholder="or paste 0x… address" class="inp"/><button class="btn" id="fadd">Follow address</button></div></div>`;
     $('#followcore')?.addEventListener('click', () => setFollow(core.slice(0, 10).map((r) => r.address), true));
+  } else if (copy) {
+    renderCopy(el, c, head);
   } else {
     el.innerHTML = `${head}
       <div class="grid cols-4" style="margin-top:14px">
@@ -306,6 +368,11 @@ async function renderSignals(sig) {
       { key: 'liveAt', label: 'Positions', fmt: (w) => ago(w.liveAt) },
     ], { sortKey: 'score', onClick: (w) => openWallet(w.address) });
   }
+  el.querySelectorAll('[data-mode]').forEach((b) => b.onclick = () => {
+    SIG_MODE = b.dataset.mode;
+    try { localStorage.setItem('hlr.sigMode', SIG_MODE); } catch { /* per-browser convenience only */ }
+    renderSignals(c);
+  });
   bindWalletLinks(el);
   $('#frefresh')?.addEventListener('click', async () => {
     $('#frefresh').disabled = true;
