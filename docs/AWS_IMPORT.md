@@ -39,7 +39,7 @@ Don't use the root account's own key. Create a separate user that can only read 
 3. Paste the **Access key ID** and the **Secret access key**, and leave **Days** at 7.
 4. Click **Estimate**. It lists the files, which costs a fraction of a cent, and shows something like "170 files, 6.1 GB, about $0.70, or $0.00 within AWS's free 100 GB a month".
    - If it says `InvalidAccessKeyId` or `SignatureDoesNotMatch`, the key was pasted wrong. Paste it again.
-   - If it says `AccessDenied`, the user is missing `AmazonS3ReadOnlyAccess` (step 2.4).
+   - If it says `AccessDenied`: in IAM open **Users**, then your user, then the **Permissions** tab. It must list `AmazonS3ReadOnlyAccess` (step 2.4). If you attached it to a group or another user, attach it to the user that owns this key. On the **Security credentials** tab the key must say **Active**. A brand-new AWS account can take a few minutes to activate, so try again shortly.
 5. Click **Download and check**. The top of the page shows the progress: first the download (about 10 to 30 minutes on a normal connection), then the number of stock traders found. Then the app checks each wallet, which takes a few hours for thousands of wallets because of Hyperliquid's rate limit. Wallets that pass appear on **Traders** as it goes.
 6. You can close the browser tab, but keep the terminal running. **Stop** ends it at any time, and wallets already checked are kept.
 
@@ -59,7 +59,7 @@ If you want to check the key outside the app:
 3. List the days in the archive:
 
    ```powershell
-   aws s3 ls s3://hl-mainnet-node-data/node_fills_by_block/ --request-payer requester
+   aws s3 ls s3://hl-mainnet-node-data/node_fills_by_block/hourly/20261129/ --request-payer requester
    ```
 
-   You should see folders such as `hourly/`, or dates like `20261129/`. Listing costs a fraction of a cent. If you get `AccessDenied` here too, the user is missing `AmazonS3ReadOnlyAccess`.
+   Use yesterday's date (YYYYMMDD) in the path. You should see files `0.lz4` to `23.lz4`. Listing costs a fraction of a cent. If you get `AccessDenied` here too, the problem is the key or its permissions, not the app.
