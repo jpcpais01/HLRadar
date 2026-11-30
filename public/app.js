@@ -227,6 +227,15 @@ function signalCard(r, win) {
 // ---------- Signals: consensus of followed wallets, or copy mode (every trade) ----------
 let SIG_MODE = (() => { try { return localStorage.getItem('hlr.sigMode') || 'consensus'; } catch { return 'consensus'; } })();
 let COPY_FILTER = { wallet: '', kind: '', minUsd: 0 };
+// Stocks & ETFs only: hides every crypto / commodity position and trade in both Signals modes.
+let SIG_STOCKS = (() => { try { return localStorage.getItem('hlr.sigStocks') === '1'; } catch { return false; } })();
+const isStockCls = (cls) => cls === 'index' || cls === 'equity';
+function stocksOnly(c) {
+  if (!SIG_STOCKS) return c;
+  const positions = Object.fromEntries(Object.entries(c.positions || {}).map(([a, ps]) => [a, ps.filter((p) => isStockCls(p.cls))]));
+  return { ...c, rows: c.rows.filter((r) => isStockCls(r.cls)), events: c.events.filter((e) => isStockCls(e.cls)),
+    clusters: c.clusters.filter((g) => isStockCls(g.cls ?? g.events?.[0]?.cls)), positions };
+}
 
 function renderCopy(el, c, head) {
   const holding = (addr, coin, side) => (c.positions[addr] || []).some((p) => p.coin === coin && p.side === side);
@@ -285,7 +294,8 @@ function renderCopy(el, c, head) {
 
 async function renderSignals(sig) {
   const el = $('#tab-signals');
-  const c = sig || await api('/api/signals');
+  const raw = sig || await api('/api/signals');
+  const c = stocksOnly(raw);
   FOLLOWS = new Set(c.followed.map((w) => w.address));
   FOLLOW_NAMES = Object.fromEntries(c.followed.filter((w) => w.name).map((w) => [w.address, w.name]));
   const win = c.windowMinutes;
@@ -295,7 +305,8 @@ async function renderSignals(sig) {
   const busy = STATUS?.running;
   const refreshBtn = `<button class="btn primary" id="frefresh" ${!c.followed.length || busy ? 'disabled' : ''} title="Re-runs the full analysis (fills, gates, skill score) for followed wallets scanned over ${CONFIG.signals.reanalyzeAfterHours ?? 1}h ago, then refreshes their positions. Uses the same rate limiter as the scan.">${busy && STATUS.progress.job === 'followed' ? `${esc(STATUS.progress.phase)} ${STATUS.progress.done}/${STATUS.progress.total}…` : `Re-analyse & refresh followed (${c.followed.length})`}</button>`;
   const copy = SIG_MODE === 'copy';
-  const modeToggle = `<div class="seg" role="tablist"><button data-mode="consensus" class="${copy ? '' : 'active'}">Consensus</button><button data-mode="copy" class="${copy ? 'active' : ''}">Copy mode</button></div>`;
+  const modeToggle = `<div class="seg" role="tablist"><button data-mode="consensus" class="${copy ? '' : 'active'}">Consensus</button><button data-mode="copy" class="${copy ? 'active' : ''}">Copy mode</button></div>
+    <label class="muted" title="Only single stocks, stock indices (Nasdaq-100, S&amp;P 500) and ETFs"><input type="checkbox" id="sigstocks" ${SIG_STOCKS ? 'checked' : ''}/> Stocks &amp; ETFs only</label>`;
   const head = `<div class="sighead"><div><div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><h2 style="margin:0">Followed wallets: ${copy ? 'every trade' : 'consensus'}</h2>${modeToggle}</div>
       ${copy ? `<p class="sub" style="margin:4px 0 0">Every open, add, close and flip by the wallets you follow in the last ${c.freshHours}h, newest first, plus everything they hold now. No agreement needed: this is the raw feed to copy from.</p>` : `<p class="sub" style="margin:4px 0 0">A signal is 2+ independent followed traders holding the same asset on the same side right now (wallets linked by funding count as one trader). <b>Clustered entry</b> means at least 2 of them got in within ${win} minutes of each other. Conflicts show who is on the other side.</p>`}</div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${refreshBtn}<span id="fmsg" class="muted" style="font-size:12px">${c.followed.length ? (stale ? `${stale} to re-analyse, about ${estMin} min at the HL rate limit` : 'all analysed recently; positions only') : ''}</span></div></div>`;
@@ -371,7 +382,12 @@ async function renderSignals(sig) {
   el.querySelectorAll('[data-mode]').forEach((b) => b.onclick = () => {
     SIG_MODE = b.dataset.mode;
     try { localStorage.setItem('hlr.sigMode', SIG_MODE); } catch { /* per-browser convenience only */ }
-    renderSignals(c);
+    renderSignals(raw);
+  });
+  $('#sigstocks')?.addEventListener('change', (e) => {
+    SIG_STOCKS = e.target.checked;
+    try { localStorage.setItem('hlr.sigStocks', SIG_STOCKS ? '1' : '0'); } catch { /* per-browser convenience only */ }
+    renderSignals(raw);
   });
   bindWalletLinks(el);
   $('#frefresh')?.addEventListener('click', async () => {
@@ -450,6 +466,76 @@ async function renderWallets(rank) {
     try { await api(`/api/wallet/${a}/scan`, { method: 'POST' }); $('#addmsg').textContent = ''; await loadAll(); openWallet(a.toLowerCase()); }
     catch (e) { $('#addmsg').textContent = e.message; }
   };
+}
+
+// ---------- Stocks & ETFs ----------
+const stockCols = (withFailed) => [
+  { key: 'rank', label: '#', fmt: (r, i) => i + 1, sort: (r) => -r.score },
+  walletCols(false)[1],
+  { key: 'score', label: 'Skill', fmt: (r) => `<b>${f2(r.score, 0)}</b>` },
+  { key: 'accountValue', label: 'Equity', fmt: (r) => usd(r.accountValue) },
+  { key: 'stShare', label: 'Stocks %', fmt: (r) => pct(r.stocks?.share, 0), sort: (r) => r.stocks?.share, tip: 'share of trading volume in stocks, stock indices and ETFs' },
+  { key: 'stPnl', label: 'Stocks PnL', fmt: (r) => usd(r.stocks?.pnl), cls: (r) => sgn(r.stocks?.pnl), sort: (r) => r.stocks?.pnl },
+  { key: 'stTrades', label: 'Stock trades', fmt: (r) => r.stocks?.nTrades ?? '–', sort: (r) => r.stocks?.nTrades },
+  { key: 'stWin', label: 'Win', fmt: (r) => pct(r.stocks?.winRate, 0), sort: (r) => r.stocks?.winRate },
+  { key: 'stPf', label: 'PF', fmt: (r) => f2(r.stocks?.profitFactor), sort: (r) => r.stocks?.profitFactor },
+  { key: 'stHold', label: 'Hold', fmt: (r) => hold(r.stocks?.medianHoldHours ?? r.medianHoldHours), sort: (r) => r.stocks?.medianHoldHours ?? r.medianHoldHours, tip: 'median holding time of stock/ETF trades' },
+  { key: 'totalPnl', label: 'Total PnL', fmt: (r) => usd(r.totalPnl), cls: (r) => sgn(r.totalPnl) },
+  { key: 'dsr', label: 'DSR', fmt: (r) => f2(Math.max(r.dsr, r.tradeDsr)), sort: (r) => Math.max(r.dsr, r.tradeDsr) },
+  { key: 'maxDrawdown', label: 'Max DD', fmt: (r) => pct(r.maxDrawdown, 0) },
+  { key: 'medianLeverage', label: 'Lev', fmt: (r) => `${f2(r.medianLeverage, 1)}x` },
+  { key: 'stCoins', label: 'Top stocks', l: true, cls: () => 'wrap', fmt: (r) => (r.stocks?.topCoins || []).slice(0, 3).map((c) => `<span class="chip">${coinName(c.coin)} ${pct(c.share, 0)}</span>`).join(''), sort: (r) => r.stocks?.topCoins?.[0]?.coin },
+  ...(withFailed ? [walletCols(true).at(-1)] : []),
+];
+
+async function renderStocks(st) {
+  const el = $('#tab-stocks');
+  const s = st || await api('/api/stocks');
+  const u = s.universe;
+  const busy = STATUS?.running;
+  const job = busy && STATUS.progress.job === 'stocks';
+  const max = Math.max(...s.funnel.map((f) => f.remaining), 1);
+  let lastLayer = null;
+  const core = s.finalists.filter((r) => r.tier === 'core');
+  const others = s.rows.filter((r) => !r.tier);
+  const g = CONFIG.gates.stocks;
+  el.innerHTML = `
+    <div class="sighead"><div><h2 style="margin:0">Stocks &amp; ETFs traders</h2>
+      <p class="sub" style="margin:4px 0 0">Wallets that mostly trade single stocks, stock indices (Nasdaq-100 = XYZ100, S&amp;P 500) and ETFs on Hyperliquid's builder dexes, held ${hold(g.minHoldHours)} to ${hold(g.maxHoldHours)}. Same skill-vs-luck gates as the main radar, plus: ${pct(g.minShare, 0)}+ of volume in stocks/ETFs and a profitable stocks book; the size bar is lower (${usd(g.minVolume)} volume, ${usd(g.minMedianTradeNotional)} median trade) and the luck test counts the ${compact(s.nTrials)} stock traders compared, not the whole leaderboard.
+      Most of these traders are not on the main leaderboard, so <b>Find stock traders</b> samples live trades on every stock/ETF market for a while, then screens and deep-scans the wallets it saw.</p></div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <label class="muted">sample <input id="smin" type="number" min="1" max="240" value="${CONFIG.stocksScan.sampleMinutes}" class="inp" style="width:64px"/> min</label>
+        <button class="btn primary" id="sscan" ${busy ? 'disabled' : ''}>${job ? `${esc(STATUS.progress.phase)} ${STATUS.progress.done}/${STATUS.progress.total}…` : 'Find stock traders'}</button>
+<span id="smsg" class="muted" style="font-size:12px"></span></div></div>
+    <div class="grid cols-4" style="margin-top:14px">
+      <div class="card kpi"><div class="v">${core.length} + ${s.finalists.length - core.length}</div><div class="l">core + extended stock finalists</div></div>
+      <div class="card kpi"><div class="v">${u.markets.length}</div><div class="l">stock/ETF markets with ${usd(CONFIG.stocksScan.minMarketVolume)}+ daily volume${u.fetchedAt ? ` (${ago(u.fetchedAt)})` : ''}</div></div>
+      <div class="card kpi"><div class="v">${u.pool.toLocaleString()}</div><div class="l">stock traders seen in ${u.sampledTrades.toLocaleString()} sampled trades</div></div>
+      <div class="card kpi"><div class="v">${s.rows.length}</div><div class="l">scanned wallets with 20%+ in stocks (${u.screenedOut} screened out early)</div></div>
+    </div>
+    <div class="grid cols-2" style="margin-top:14px">
+      <div class="card funnel"><h3 style="margin-top:0">Filter funnel</h3>${s.funnel.map((f) => {
+        const head = f.layer !== lastLayer ? `<div class="layer">${esc(f.layer)}</div>` : '';
+        lastLayer = f.layer;
+        return `${head}<div class="row"><span>${esc(f.label)}</span><div class="fb" style="width:${Math.max(0.4, (Math.log10(1 + f.remaining) / Math.log10(1 + max)) * 100)}%"></div><span class="mono" style="text-align:right">${f.remaining.toLocaleString()}</span></div>`;
+      }).join('')}</div>
+      <div class="card"><h3 style="margin-top:0">Busiest stock/ETF markets</h3>
+        <div>${u.markets.slice(0, 30).map((m) => `<span class="chip">${coinName(m.coin)} ${usd(m.vlm)}</span>`).join(' ') || '<span class="muted">Run "Find stock traders" to list them.</span>'}</div>
+        <p class="sub" style="margin-top:10px">Follow wallets here (☆) and switch Signals to <b>Copy mode</b> with <b>Stocks &amp; ETFs only</b> to see every stock trade they make.</p>
+        ${core.length ? `<button class="btn" id="sfollow">Follow the top ${Math.min(10, core.length)} core stock finalist${core.length > 1 ? "s" : ""}</button>` : ''}</div>
+    </div>
+    <h2>Stock finalists</h2><div class="card" id="sfin"></div>
+    <h2>Other stock traders</h2><p class="sub">Scanned wallets with 20%+ of volume in stocks/ETFs that fail at least one gate (hover a chip for the gate).</p><div class="card" id="soth"></div>`;
+  table($('#sfin'), s.finalists, stockCols(false), { sortKey: 'score', onClick: (r) => openWallet(r.address), empty: 'No stock finalists yet. Click "Find stock traders" (a 20 min sample plus screening takes 1-2h at the HL rate limit).' });
+  table($('#soth'), others, stockCols(true), { sortKey: 'score', onClick: (r) => openWallet(r.address) });
+  $('#sscan').onclick = async () => {
+    $('#sscan').disabled = true;
+    try { const r = await api('/api/stocks/scan', { method: 'POST', body: JSON.stringify({ sampleMinutes: Number($('#smin').value) || CONFIG.stocksScan.sampleMinutes }) }); if (!r.started) $('#smsg').textContent = r.reason; }
+    catch (e) { $('#smsg').textContent = e.message; }
+    await refreshStatus();
+    renderStocks();
+  };
+  $('#sfollow')?.addEventListener('click', () => setFollow(core.slice(0, 10).map((r) => r.address), true));
 }
 
 // ---------- Trade feed ----------
@@ -560,6 +646,13 @@ async function openWallet(addr) {
         <div style="margin-top:8px">${m.topCoins.map((c) => `<span class="chip">${coinName(c.coin)} ${pct(c.share, 0)} <span class="${sgn(c.pnl)}">${usd(c.pnl)}</span></span>`).join(' ')}</div></div>
       </div>
     </div>
+    ${m.stocks && m.stocks.share > 0 ? `<h3>Stocks &amp; ETFs</h3>
+    <div class="card"><div class="grid cols-4">${[
+      ['Share of volume', pct(m.stocks.share, 0)], ['Stocks PnL', `<span class="${sgn(m.stocks.pnl)}">${usd(m.stocks.pnl)}</span>${isNum(m.stocks.pnlShare) ? ` <span class="muted">(${pct(m.stocks.pnlShare, 0)} of total)</span>` : ''}`],
+      ['Stock trades', m.stocks.nTrades], ['Median stock hold', hold(m.stocks.medianHoldHours)],
+      ['Stock win rate', pct(m.stocks.winRate, 0)], ['Stock profit factor', f2(m.stocks.profitFactor)], ['Stock return (sum, % equity)', pct(m.stocks.returnPct, 1)], ['p90 stock hold', hold(m.stocks.p90HoldHours)],
+    ].map(([l, v]) => `<div class="kpi"><div class="l">${l}</div><div style="font-weight:600">${v}</div></div>`).join('')}</div>
+      <div style="margin-top:8px">${(m.stocks.topCoins || []).map((c) => `<span class="chip">${coinName(c.coin)} ${pct(c.share, 0)}</span>`).join(' ')}</div></div>` : ''}
     <h3>Key stats</h3>
     <div class="card"><div class="grid cols-4">${[
       ['Trades', m.nTrades], ['Active days', m.activeDays], ['Median hold', hold(m.medianHoldHours)], ['Trades/day', f2(m.tradesPerDay, 1)],
@@ -645,9 +738,9 @@ document.querySelectorAll('#tabs button').forEach((b) => b.onclick = () => { sho
 window.addEventListener('hashchange', () => { const t = location.hash.slice(1); if (t && t !== activeTab && $(`#tab-${t}`)) showTab(t); });
 
 async function loadAll() {
-  const [rank, sig] = await Promise.all([api('/api/ranking'), api('/api/signals')]);
+  const [rank, sig, st] = await Promise.all([api('/api/ranking'), api('/api/signals'), api('/api/stocks')]);
   FOLLOWS = new Set(sig.followed.map((w) => w.address));
-  await Promise.all([renderSignals(sig), renderFinalists(rank), renderWallets(rank), renderFeed()]);
+  await Promise.all([renderSignals(sig), renderFinalists(rank), renderStocks(st), renderWallets(rank), renderFeed()]);
 }
 
 (async function boot() {

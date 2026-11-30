@@ -16,8 +16,10 @@ export const CLASSES = {
 const INDEX = new Set([
   'XYZ100', 'SP500', 'USA100', 'USA500', 'US500', 'USTECH', 'SMALL2000', 'JP225', 'KR200', 'NIFTY', 'IBOV', 'VIX', 'VOL',
   'EWJ', 'EWT', 'EWY', 'EWZ', 'SMH', 'SOXL', 'XBI', 'XLE', 'TLT', 'MAGS', 'MAG7', 'SEMIS', 'SEMI', 'KWEB', 'GDX', 'IGV',
-  'BIOTECH', 'DEFENSE', 'ENERGY', 'INFOTECH', 'NUCLEAR', 'ROBOT', 'USENERGY', 'KORU', 'URNM', 'BVIV', 'TOTAL2', 'OTHERS', 'BTCD',
+  'BIOTECH', 'DEFENSE', 'ENERGY', 'INFOTECH', 'NUCLEAR', 'ROBOT', 'USENERGY', 'KORU', 'URNM', 'TQQQ', 'SOXS', 'QQQ', 'SPY',
 ]);
+// Crypto market-wide indices (dominance, alt-cap, BTC vol) behave like crypto majors, not like stock indices.
+const CRYPTO_INDEX = new Set(['BVIV', 'TOTAL2', 'OTHERS', 'BTCD']);
 const COMMODITY = new Set([
   'GOLD', 'SILVER', 'CL', 'BRENTOIL', 'OIL', 'WTI', 'USOIL', 'NATGAS', 'GAS', 'COPPER', 'ALUMINIUM', 'PLATINUM', 'PALLADIUM',
   'CORN', 'WHEAT', 'SOY', 'URANIUM', 'HO', 'TTF', 'GOLDJM', 'SILVERJM', 'GLDMINE', 'PAXG', 'DRAM', 'H100',
@@ -47,6 +49,7 @@ export function classify(coin) {
   if (coin.startsWith('@')) return 'alt'; // spot pair ids, shouldn't appear in perp fills
   const [dex, raw] = coin.includes(':') ? coin.split(':') : ['', coin];
   const name = raw.toUpperCase();
+  if (CRYPTO_INDEX.has(name)) return 'major';
   if (INDEX.has(name)) return 'index';
   if (COMMODITY.has(name)) return 'commodity';
   if (FX.has(name)) return 'fx';
@@ -66,3 +69,6 @@ export function classify(coin) {
 }
 
 export const isTradFi = (cls) => cls === 'index' || cls === 'equity' || cls === 'commodity' || cls === 'fx';
+
+// "Stocks & ETFs": single stocks (incl. pre-IPO names) plus stock indices and ETFs, e.g. xyz:NVDA, xyz:XYZ100 (Nasdaq-100), xyz:SP500.
+export const isStockEtf = (cls) => cls === 'index' || cls === 'equity';

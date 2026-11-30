@@ -4,8 +4,8 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { HLClient } from './hl.js';
 import { computeMetrics, buildTrades, parsePositions } from './analyze.js';
-import { setMeta } from './assets.js';
-import { DEFAULT_CONFIG, mergeConfig, rankWallets, evaluateGates } from './filters.js';
+import { setMeta, classify, isStockEtf } from './assets.js';
+import { DEFAULT_CONFIG, mergeConfig, rankWallets, evaluateGates, stocksConfig } from './filters.js';
 import { consensus, tradeEvents, clusterAlerts, followedConsensus } from './consensus.js';
 import { PriceStore } from './prices.js';
 
@@ -31,6 +31,7 @@ export class Scanner {
     this.hl = new HLClient({ cacheDir: path.join(dataDir, 'cache'), weightPerMinute: this.config.scan.weightPerMinute });
     this.prices = new PriceStore({ hl: this.hl, dir: path.join(dataDir, 'prices') });
     this.universe = readJson(path.join(dataDir, 'universe.json'));
+    this.stocksUniverse = readJson(path.join(dataDir, 'stocks.json')) || { screened: {} };
     this.analyses = new Map();
     for (const f of fs.readdirSync(this.walletDir)) {
       const a = readJson(path.join(this.walletDir, f));
@@ -107,7 +108,7 @@ export class Scanner {
 
   // ---------- Stage 1: quick screen (portfolio + positions, ~22 weight per wallet) ----------
   // Drops wallets that would fail cheap gates before spending ~600 weight on their fills and orders.
-  async quickScreen(c) {
+  async quickScreen(c, { stocks = false } = {}) {
     const g = this.config.gates;
     const [portfolio, state] = await Promise.all([this.hl.portfolio(c.address), this.hl.clearinghouseState(c.address)]);
     const all = (portfolio || []).find((p) => p[0] === 'perpAllTime' || p[0] === 'allTime')?.[1];
@@ -126,7 +127,9 @@ export class Scanner {
       let peakI = 0, worst = 0, maxJump = 0;
       for (let i = 0; i < pnl.length; i++) {
         if (pnl[i] > pnl[peakI]) peakI = i;
-        const eq = Math.max(avs[peakI], 1);
+        // Equity at the peak, or what the account would hold now without the loss if money was deposited since
+        // (a small account that peaked early and later traded a big deposit isn't a 1000% loser).
+        const eq = Math.max(avs[peakI], avs[i] + (pnl[peakI] - pnl[i]), 1);
         worst = Math.max(worst, (pnl[peakI] - pnl[i]) / eq);
         if (i) maxJump = Math.max(maxJump, pnl[i] - pnl[i - 1]);
       }
@@ -134,6 +137,18 @@ export class Scanner {
       if (g.drawdown.enabled && worst > 0.6) reasons.push(`lost ${Math.round(100 * Math.min(worst, 9.99))}% of equity from a PnL peak`);
     }
     if (g.leverage.enabled && lev > g.leverage.maxCurrentLeverage) reasons.push(`leverage ${lev.toFixed(1)}x now`);
+    // Stock candidates don't come from the leaderboard, so apply its size / profit / turnover prefilter here.
+    // portfolio covers every dex (an xyz-only wallet shows 0 on the main clearinghouse but its real equity here).
+    if (stocks) {
+      const s = this.config.stocksScan;
+      const eq = avs.length ? avs[avs.length - 1] : av;
+      const allPnl = pnl.length ? pnl[pnl.length - 1] : 0;
+      const month = (portfolio || []).find((p) => p[0] === 'perpMonth' || p[0] === 'month')?.[1];
+      const turnover = num(month?.vlm) / Math.max(1, eq);
+      if (eq < s.minAccountValue) reasons.push(`equity $${Math.round(eq).toLocaleString()}`);
+      if (allPnl < s.minAllTimePnl) reasons.push(`all-time PnL $${Math.round(allPnl).toLocaleString()}`);
+      if (turnover > s.maxMonthlyTurnover) reasons.push(`monthly turnover ${Math.round(turnover)}x equity (market maker / HFT)`);
+    }
     return { pass: reasons.length === 0, reasons, portfolio };
   }
 
@@ -157,7 +172,7 @@ export class Scanner {
 
   // Two passes: a cheap one on the latest 2000 fills; only wallets that pass the style/asset/leverage gates on that
   // sample get the full fill history (which is most of the API cost).
-  async analyzeWallet(address, meta = {}, { portfolio, offline = false, twoPass = true } = {}) {
+  async analyzeWallet(address, meta = {}, { portfolio, offline = false, twoPass = true, stocks = false } = {}) {
     const addr = address.toLowerCase();
     let raw;
     if (offline) raw = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(this.rawDir, `${addr}.json.gz`))));
@@ -165,8 +180,8 @@ export class Scanner {
     else {
       raw = await this.fetchRaw(addr, portfolio, { pages: 0 });
       const first = this.computeFor(addr, raw, meta, false);
-      const cheap = ['active', 'style', 'assetClass', 'leverage', 'openRisk'];
-      const ok = evaluateGates(first.metrics, this.config).filter((g) => cheap.includes(g.id) && g.enabled).every((g) => g.pass);
+      const cheap = ['active', 'style', 'assetClass', 'leverage', 'openRisk', 'stocks'];
+      const ok = evaluateGates(first.metrics, stocks ? stocksConfig(this.config) : this.config).filter((g) => cheap.includes(g.id) && g.enabled).every((g) => g.pass);
       if (ok && raw.fills.length >= 2000) raw = await this.fetchRaw(addr, portfolio, { prev: raw });
     }
     return this.finishAnalysis(addr, raw, meta, offline);
@@ -443,6 +458,135 @@ export class Scanner {
     return { started: true, wallets: addrs.length };
   }
 
+  // ---------- Stocks & ETFs ----------
+  // Stock/ETF markets on every builder dex (HIP-3) with real volume, busiest first.
+  async stockMarkets() {
+    const minVlm = this.config.stocksScan.minMarketVolume;
+    const dexes = (await this.hl.perpDexs().catch(() => [])).filter(Boolean).map((d) => d.name);
+    const out = [];
+    for (const dex of ['', ...dexes]) {
+      try {
+        const [meta, ctxs] = await this.hl.metaAndAssetCtxs(dex);
+        meta.universe.forEach((a, i) => {
+          const vlm = num(ctxs[i]?.dayNtlVlm);
+          if (!a.isDelisted && isStockEtf(classify(a.name)) && vlm >= minVlm) out.push({ coin: a.name, dex, cls: classify(a.name), vlm });
+        });
+      } catch { /* a dex without meta is skipped */ }
+    }
+    return out.sort((a, b) => b.vlm - a.vlm);
+  }
+
+  // There is no "top traders per market" endpoint and most stock traders are missing from the main leaderboard, so
+  // sample who is trading: recentTrades returns the last 10 trades of a market, with both counterparties.
+  // Busy markets are polled more often (interval halves when all 10 trades are new, doubles when few are).
+  async sampleStockTraders(markets, minutes) {
+    const users = new Map();
+    const state = markets.map((m) => ({ ...m, every: 15e3, next: 0, seen: new Set(), trades: 0 }));
+    const end = Date.now() + minutes * 60e3;
+    let sampled = 0;
+    while (Date.now() < end && !this.stopRequested && state.length) {
+      const m = state.reduce((a, b) => (b.next < a.next ? b : a));
+      if (m.next > Date.now()) await new Promise((r) => setTimeout(r, Math.min(m.next - Date.now(), 1000)));
+      if (m.next > Date.now()) continue;
+      let trades = [];
+      try { trades = await this.hl.info({ type: 'recentTrades', coin: m.coin }); } catch { trades = []; }
+      const fresh = (Array.isArray(trades) ? trades : []).filter((t) => !m.seen.has(t.tid));
+      for (const t of fresh) {
+        m.seen.add(t.tid);
+        const ntl = num(t.px) * num(t.sz);
+        for (const u of t.users || []) {
+          const a = u.toLowerCase();
+          const x = users.get(a) || { address: a, n: 0, ntl: 0, coins: {}, lastSeen: 0 };
+          x.n++; x.ntl += ntl; x.coins[m.coin] = (x.coins[m.coin] || 0) + ntl; x.lastSeen = Math.max(x.lastSeen, t.time);
+          users.set(a, x);
+        }
+      }
+      m.trades += fresh.length;
+      sampled += fresh.length;
+      m.every = fresh.length >= 9 ? Math.max(3e3, m.every / 2) : fresh.length <= 3 ? Math.min(600e3, m.every * 2) : m.every;
+      m.next = Date.now() + m.every;
+      this.progress.done = Math.min(this.progress.total, Math.round((minutes * 60e3 - (end - Date.now())) / 1000));
+      this.progress.sampled = sampled;
+      this.progress.traders = users.size;
+    }
+    return { users: [...users.values()], sampled, perMarket: Object.fromEntries(state.map((m) => [m.coin, m.trades])) };
+  }
+
+  // Discover -> quick screen -> two-pass deep analysis with the stocks gate as a cheap gate.
+  async runStocksScan({ sampleMinutes = this.config.stocksScan.sampleMinutes, maxAgeHours = this.config.stocksScan.maxAgeHours } = {}) {
+    if (this.running) return { started: false, reason: 'a scan or refresh is already running' };
+    this.running = true;
+    this.stopRequested = false;
+    this.progress = { phase: 'Finding stock & ETF markets', job: 'stocks', done: 0, total: 0, current: null, errors: [], startedAt: Date.now() };
+    (async () => {
+      try {
+        await this.loadMeta();
+        const s = this.config.stocksScan;
+        const markets = await this.stockMarkets();
+        this.stocksUniverse = { ...this.stocksUniverse, markets };
+        this.progress = { ...this.progress, phase: `Sampling trades on ${markets.length} stock & ETF markets`, total: Math.round(sampleMinutes * 60), done: 0 };
+        const sample = await this.sampleStockTraders(markets, sampleMinutes);
+        const prev = this.stocksUniverse || {};
+        // Keep traders seen in earlier samples too: each run adds to the pool.
+        const pool = new Map((prev.pool || []).map((u) => [u.address, u]));
+        for (const u of sample.users) {
+          const old = pool.get(u.address);
+          pool.set(u.address, old ? { ...u, n: old.n + u.n, ntl: old.ntl + u.ntl, coins: { ...old.coins, ...u.coins }, lastSeen: Math.max(old.lastSeen, u.lastSeen) } : u);
+        }
+        const screened = prev.screened || {};
+        const fresh = (t) => t && Date.now() - t < maxAgeHours * 3600e3;
+        const ranked = [...pool.values()].sort((a, b) => b.ntl - a.ntl);
+        const todo = ranked.filter((u) => !fresh(screened[u.address]?.at) && !fresh(this.analyses.get(u.address)?.scannedAt)).slice(0, s.maxCandidates);
+        this.stocksUniverse = {
+          fetchedAt: Date.now(), markets, sampledTrades: (prev.sampledTrades || 0) + sample.sampled, lastSample: { minutes: sampleMinutes, trades: sample.sampled, traders: sample.users.length },
+          pool: ranked.slice(0, 5000), screened,
+        };
+        this.saveStocksUniverse();
+        this.progress = { ...this.progress, phase: 'Screening stock traders', total: todo.length, done: 0, screenedOut: 0 };
+        for (const u of todo) {
+          if (this.stopRequested) break;
+          this.progress.current = u.address;
+          try {
+            const q = await this.quickScreen(u, { stocks: true });
+            if (!q.pass) { screened[u.address] = { at: Date.now(), reasons: q.reasons }; this.progress.screenedOut++; }
+            else {
+              const meta = { ...(this.analyses.get(u.address)?.meta || {}), source: this.analyses.get(u.address)?.meta?.source || 'stocks' };
+              const a = await this.analyzeWallet(u.address, meta, { portfolio: q.portfolio, stocks: true });
+              screened[u.address] = { at: Date.now(), analysed: true, share: a.metrics.stocks?.share };
+            }
+          } catch (e) { this.progress.errors.push(`${u.address}: ${e.message}`); }
+          this.progress.done++;
+          if (this.progress.done % 20 === 0) { this.saveStocksUniverse(); await this.checkFunders(); this.computeEntities(); }
+        }
+        this.saveStocksUniverse();
+        await this.checkFunders();
+        this.computeEntities();
+        this.progress.phase = this.stopRequested ? 'stopped' : 'done';
+      } catch (e) {
+        this.progress.phase = 'error';
+        this.progress.errors.push(e.message);
+      } finally {
+        this.progress.current = null;
+        this.running = false;
+      }
+    })();
+    return { started: true };
+  }
+
+  saveStocksUniverse() {
+    fs.writeFileSync(path.join(this.dataDir, 'stocks.json'), JSON.stringify(this.stocksUniverse));
+  }
+
+  stocksRanking() {
+    const list = [...this.analyses.values()].map((a) => ({ ...a, entity: this.entities[a.metrics.address] || a.metrics.address }));
+    return rankWallets(list, stocksConfig(this.config), this.stocksTrials());
+  }
+
+  // Luck benchmark for the Stocks tab: the wallets this search actually compared, i.e. every stock trader seen.
+  stocksTrials() {
+    return this.config.nTrialsOverride || Math.max(1000, this.stocksUniverse?.pool?.length || 0) || this.nTrials();
+  }
+
   signalsView() {
     const list = this.followedList();
     const wallets = list.map((w) => ({ address: w.address, entity: w.entity, score: w.score ?? 0, tier: w.tier, accountValue: w.accountValue }));
@@ -452,7 +596,7 @@ export class Scanner {
     const view = followedConsensus(wallets, this.live.positions, this.live.openTimes, events, this.live.market, this.config.signals);
     const marks = {};
     for (const e of events) if (this.live.market[e.coin]) marks[e.coin] = this.live.market[e.coin].mark;
-    const positions = Object.fromEntries(wallets.map((w) => [w.address, (this.live.positions[w.address] || []).map((p) => ({ ...p, opened: this.live.openTimes[w.address]?.[p.coin] ?? null }))]));
+    const positions = Object.fromEntries(wallets.map((w) => [w.address, (this.live.positions[w.address] || []).map((p) => ({ ...p, cls: classify(p.coin), opened: this.live.openTimes[w.address]?.[p.coin] ?? null }))]));
     return { ...view, followed: list, events, marks, positions, updatedAt: this.live.updatedAt };
   }
 

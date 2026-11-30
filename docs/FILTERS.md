@@ -70,6 +70,7 @@ Daily returns are **realized PnL net of fees ÷ account value at that time**, us
 |---|---|---|
 | Not a memecoin gambler | memecoins ≤ 35% of volume | Memecoin PnL is dominated by lottery-like jumps. Asset quality also feeds the score: indices, equities, commodities and FX score 1.0, BTC/ETH 0.9, large caps 0.65, alts 0.4, small caps 0.25, memes 0.1 |
 | Cuts losses ("Uses stops, sanely") | worst trade ≥ −15% of equity, worst 5% of trades ≥ −4% each; stop-order coverage optional (default 0) | For each trade covered by the order history we look for a trigger order on the exit side placed while it was open; on the losing side of entry it is a stop. "Sane" means 0.15% to 12% from entry and inside the liquidation distance (stop × leverage < 80%). On the first real scan most profitable wallets placed stop orders on under 10% of trades (they exit manually or with limit orders), so requiring stop orders removed almost everyone. Stop usage therefore feeds the score (12%), and the hard gate checks what actually matters, realized loss control. Raise `minStopCoverage` to make stop orders mandatory |
+| Trades stocks & ETFs (**off in the main radar, on in the Stocks tab**) | 60%+ of volume in stocks/indices/ETFs, stocks PnL > 0, 20+ stock trades, median stock hold 15 min to 3 weeks | See "Stocks & ETFs" below |
 | Funded by a large wallet (**off by default**) | a funding counterparty with ≥ $1M on HL | We check the HL balances of the biggest wallets that sent money in or received money out. Off by default because most money arrives via the Arbitrum bridge, which hides the original source; it still feeds the "professional" part of the score |
 
 #### Layer 3: skill vs luck
@@ -136,6 +137,23 @@ The luck benchmark uses the total shortlist size (core + extended, k = 125 by de
 | Sample size | 6% | log scale, 500 closes → 1 |
 | Leverage | 5% | 0x → 1, 20x → 0 |
 | Professional signals | 5% | vault, sub-accounts, API trading agents, $1M+ funding counterparty |
+
+## Stocks & ETFs (Stocks tab)
+
+Hyperliquid's stock markets are builder-deployed (HIP-3) perps, named `dex:TICKER`. In Nov 2026 nearly all of the volume (~$2B/day) is on the `xyz` dex: `xyz:XYZ100` (Nasdaq-100), `xyz:SP500`, single stocks (NVDA, TSLA, GOOGL, MU, AAPL...), Korean/Asian names (SK Hynix, Samsung), pre-IPO names (Anthropic, SpaceX) and ETFs (SOXL, EWY, KORU). `io` and `para` list a few more. "Stocks & ETFs" = asset classes `equity` + `index` (crypto indices like TOTAL2/BTCD count as crypto; gold, oil and FX do not count).
+
+**Discovery.** Most stock traders are not on the main leaderboard (in a sample, 48 of 70 active `xyz` traders were missing, and xyz-only wallets show $0 on the main-dex clearinghouse), so the normal scan rarely reaches them. **Find stock traders** instead:
+
+1. lists every stock/ETF market on every dex with at least `stocksScan.minMarketVolume` ($250k) daily volume;
+2. samples `recentTrades` on them for `stocksScan.sampleMinutes` (20). Each call returns the last 10 trades with both counterparties; busy markets are polled more often. Every run adds to a saved pool (`data/stocks.json`);
+3. quick-screens the `maxCandidates` (400) biggest traders by sampled notional: the usual cheap checks plus equity ≥ `minAccountValue` ($10k), all-time PnL ≥ `minAllTimePnl` ($5k) and monthly turnover ≤ 800× equity (drops market makers), all read from `portfolio`, which covers every dex;
+4. deep-scans the survivors with the stocks gate as one of the cheap first-pass gates, so wallets that turn out to trade mostly crypto stop after the cheap 2000-fill pass.
+
+**Ranking.** Same gates and skill score as the main radar, plus the stocks gate, the style gate allows median holds up to `gates.stocks.maxHoldHours` (504h = 3 weeks), the volume gate drops to `gates.stocks.minVolume` ($1M) and `minMedianTradeNotional` ($500) (stock markets are young and thin, and you copy the decisions, not the size), and the luck test's number of trials is the number of stock traders in the pool (min 1,000) instead of the leaderboard count. Every analysed wallet is ranked this way, whatever found it, so stock-heavy wallets from the main scan show up too. Per wallet: stocks share of volume, stocks PnL (and its share of total PnL), stock trades, win rate, profit factor, median and p90 hold, top stock markets.
+
+**First live run (30 Nov 2026).** 40 min of sampling saw 13,897 trades by 1,519 traders on 91 markets. 1,406 failed the quick screen (mostly all-time PnL under $5k or negative, equity under $10k, market-maker turnover), 113 were deep-scanned, and 1 core + 1 extended finalist survived. Most stock traders are either losing, market makers, or have too short a track record: `xyz` is young, and very active wallets only expose their latest 10k fills. Run Find stock traders a few times over a day or two to grow the pool; position traders who trade rarely only show up in longer samples.
+
+**Copying.** Follow wallets from the Stocks tab, then tick **Stocks & ETFs only** on Signals: both Consensus and Copy mode then hide every non-stock trade and position.
 
 ## Independent traders
 

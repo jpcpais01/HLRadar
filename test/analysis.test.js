@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildTrades, closingEvents, exposureProfile, tpslAnalysis, flowAnalysis, computeMetrics } from '../server/analyze.js';
 import * as S from '../server/stats.js';
-import { classify } from '../server/assets.js';
-import { DEFAULT_CONFIG, rankWallets, evaluateGates } from '../server/filters.js';
+import { classify, isStockEtf } from '../server/assets.js';
+import { DEFAULT_CONFIG, rankWallets, evaluateGates, stocksConfig } from '../server/filters.js';
 import { consensus, tradeEvents, clusterAlerts, followedConsensus, tightestWindow } from '../server/consensus.js';
 import { markToMarket, mergeCandles, neededPriceRanges } from '../server/mtm.js';
 
@@ -166,6 +166,27 @@ test('end to end: disciplined trader becomes a finalist, gambler is rejected', (
   const badRow = rows.find((r) => r.metrics.address === b.metrics.address);
   assert.ok(badRow.failed.includes('assetClass'));
   assert.ok(badRow.failed.includes('leverage'));
+});
+
+test('stocks tab: stock/ETF trader passes the stocks gate, crypto trader with the same record does not', () => {
+  const now = Date.now();
+  const stock = synthWallet({ seed: 7, days: 150, tradesPerDay: 2, edge: 0.12, riskPct: 0.004, coin: 'xyz:NVDA', lev: 2, now });
+  const crypto = synthWallet({ seed: 7, days: 150, tradesPerDay: 2, edge: 0.12, riskPct: 0.004, coin: 'BTC', lev: 2, now });
+  const a = computeMetrics({ address: '0x' + '3'.repeat(40), ...stock, nTrials: 5000, topK: 25, now });
+  const b = computeMetrics({ address: '0x' + '4'.repeat(40), ...crypto, nTrials: 5000, topK: 25, now });
+  assert.equal(a.metrics.stocks.share, 1);
+  assert.ok(a.metrics.stocks.pnl > 0 && a.metrics.stocks.nTrades > 100);
+  assert.ok(Math.abs(a.metrics.stocks.medianHoldHours - 6) < 0.01);
+  assert.equal(b.metrics.stocks.share, 0);
+  // Off in the main radar, on in the Stocks tab.
+  assert.equal(evaluateGates(b.metrics, DEFAULT_CONFIG).find((g) => g.id === 'stocks').enabled, false);
+  const { finalists, rows } = rankWallets([{ ...a, meta: {}, entity: 'a' }, { ...b, meta: {}, entity: 'b' }], stocksConfig(DEFAULT_CONFIG), 5000);
+  assert.deepEqual(finalists.map((f) => f.metrics.address), [a.metrics.address]);
+  assert.ok(rows.find((r) => r.metrics.address === b.metrics.address).failed.includes('stocks'));
+  // Stocks tab allows multi-week holds; the main radar stops at 7 days.
+  assert.equal(stocksConfig(DEFAULT_CONFIG).gates.style.maxMedianHoldHours, 504);
+  assert.equal(classify('para:TOTAL2'), 'major');
+  assert.ok(isStockEtf(classify('xyz:SP500')) && isStockEtf(classify('xyz:TSLA')) && !isStockEtf(classify('xyz:GOLD')));
 });
 
 // Hourly candles at a flat price, with optional dips (t0 -> {l, h, c}) to simulate open-position pain.

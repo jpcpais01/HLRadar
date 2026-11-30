@@ -32,6 +32,7 @@ function summary(r) {
     maxDrawdown: m.maxDrawdown, nTrades: m.nTrades, winRate: m.winRate, profitFactor: m.profitFactor, medianHoldHours: m.medianHoldHours,
     medianLeverage: m.medianLeverage, assetMix: m.assetMix, tradfiShare: m.tradfiShare, memeShare: m.memeShare, slCoverage: m.tpsl.slCoverage,
     positiveMonthShare: m.positiveMonthShare, volume: m.volume, openPositions: m.openPositions, scannedAt: r.scannedAt,
+    stocks: m.stocks && { share: m.stocks.share, pnl: m.stocks.pnl, pnlShare: m.stocks.pnlShare, nTrades: m.stocks.nTrades, winRate: m.stocks.winRate, profitFactor: m.stocks.profitFactor, medianHoldHours: m.stocks.medianHoldHours, topCoins: m.stocks.topCoins },
   };
 }
 
@@ -62,6 +63,29 @@ const routes = {
       finalists: finalists.map(summary),
       rows: rows.map(summary),
     };
+  },
+  'GET /api/stocks': () => {
+    const { rows, finalists, funnel } = scanner.stocksRanking();
+    const u = scanner.stocksUniverse || {};
+    // Only wallets that actually trade stocks/ETFs are interesting here; the rest of the scanned set is noise.
+    const minShow = 0.2;
+    const relevant = rows.filter((r) => (r.metrics.stocks?.share ?? 0) >= minShow);
+    return {
+      nTrials: scanner.stocksTrials(),
+      universe: { fetchedAt: u.fetchedAt || null, markets: u.markets || [], sampledTrades: u.sampledTrades || 0, pool: (u.pool || []).length, lastSample: u.lastSample || null,
+        screenedOut: Object.values(u.screened || {}).filter((x) => !x.analysed).length },
+      funnel: [
+        { id: 'pool', label: 'Stock traders seen in sampled trades', layer: 'Universe', remaining: (u.pool || []).length },
+        { id: 'deep', label: 'Deep-scanned wallets (all sources)', layer: 'Universe', remaining: rows.length },
+        ...funnel,
+      ],
+      finalists: finalists.map(summary),
+      rows: relevant.map(summary),
+    };
+  },
+  'POST /api/stocks/scan': async (req) => {
+    const b = await readBody(req);
+    return scanner.runStocksScan({ sampleMinutes: b.sampleMinutes ?? scanner.config.stocksScan.sampleMinutes });
   },
   'GET /api/consensus': () => scanner.consensusView(),
   'POST /api/scan/start': async (req) => {
