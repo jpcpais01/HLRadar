@@ -127,7 +127,9 @@ export class Scanner {
       let peakI = 0, worst = 0, maxJump = 0;
       for (let i = 0; i < pnl.length; i++) {
         if (pnl[i] > pnl[peakI]) peakI = i;
-        const eq = Math.max(avs[peakI], 1);
+        // Equity at the peak, or what the account would hold now without the loss if money was deposited since
+        // (a small account that peaked early and later traded a big deposit isn't a 1000% loser).
+        const eq = Math.max(avs[peakI], avs[i] + (pnl[peakI] - pnl[i]), 1);
         worst = Math.max(worst, (pnl[peakI] - pnl[i]) / eq);
         if (i) maxJump = Math.max(maxJump, pnl[i] - pnl[i - 1]);
       }
