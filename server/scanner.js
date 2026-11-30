@@ -1,4 +1,5 @@
-// Orchestrates the crawl: leaderboard prefilter -> deep per-wallet analysis -> live tracking of finalists.
+// Orchestrates the stock-trader search: discovery (leaderboard sweep + live trades) -> quick screen -> deep per-wallet
+// analysis -> live tracking of followed wallets and finalists.
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -6,7 +7,7 @@ import { HLClient } from './hl.js';
 import { computeMetrics, buildTrades, parsePositions } from './analyze.js';
 import { setMeta, classify, isStockEtf } from './assets.js';
 import { DEFAULT_CONFIG, mergeConfig, rankWallets, evaluateGates, stocksConfig } from './filters.js';
-import { consensus, tradeEvents, clusterAlerts, followedConsensus } from './consensus.js';
+import { tradeEvents, followedConsensus } from './consensus.js';
 import { PriceStore } from './prices.js';
 
 const DAY = 86400e3;
@@ -24,7 +25,6 @@ export class Scanner {
     this.rawDir = path.join(dataDir, 'raw');
     fs.mkdirSync(this.walletDir, { recursive: true });
     fs.mkdirSync(this.rawDir, { recursive: true });
-    this.screened = readJson(path.join(dataDir, 'screened.json')) || {};
     this.funders = readJson(path.join(dataDir, 'funders.json')) || {};
     this.follows = readJson(path.join(dataDir, 'follows.json')) || {}; // {address: {addedAt}}
     this.config = mergeConfig(DEFAULT_CONFIG, readJson(path.join(dataDir, 'config.json')));
@@ -32,7 +32,6 @@ export class Scanner {
     if (this.config.signals.reanalyzeAfterHours === 1) this.config.signals.reanalyzeAfterHours = 24;
     this.hl = new HLClient({ cacheDir: path.join(dataDir, 'cache'), weightPerMinute: this.config.scan.weightPerMinute });
     this.prices = new PriceStore({ hl: this.hl, dir: path.join(dataDir, 'prices') });
-    this.universe = readJson(path.join(dataDir, 'universe.json'));
     this.stocksUniverse = readJson(path.join(dataDir, 'stocks.json')) || { screened: {} };
     this.analyses = new Map();
     for (const f of fs.readdirSync(this.walletDir)) {
@@ -58,60 +57,15 @@ export class Scanner {
     return this.config;
   }
 
+  // Luck benchmark: how many wallets the search compared, i.e. every stock trader in the pool (min 1,000).
   nTrials() {
-    return this.config.nTrialsOverride || this.universe?.sizeQualified || 10000;
-  }
-
-  // ---------- Stage 0 ----------
-  async refreshUniverse() {
-    const u = this.config.universe;
-    this.progress = { ...this.progress, phase: 'Downloading leaderboard', current: null };
-    const lb = await this.hl.leaderboard();
-    const rows = lb.leaderboardRows || [];
-    const sized = rows.filter((r) => num(r.accountValue) >= u.minAccountValue && win(r, 'allTime').vlm >= u.minAllTimeVolume);
-    const cands = sized.filter((r) => {
-      const at = win(r, 'allTime'), mo = win(r, 'month');
-      const turnover = mo.vlm / Math.max(1, num(r.accountValue));
-      return at.pnl >= u.minAllTimePnl && (!u.requirePositiveMonth || mo.pnl > 0) && turnover <= u.maxMonthlyTurnover;
-    }).map((r) => {
-      const at = win(r, 'allTime'), mo = win(r, 'month'), wk = win(r, 'week');
-      const av = num(r.accountValue);
-      // Cheap pre-score: return on capital, recent form, size. Deliberately broad; deep filters do the real work.
-      const pre = 0.45 * Math.min(at.roi, 5) / 5 + 0.25 * Math.max(-1, Math.min(mo.roi, 1)) + 0.1 * (wk.pnl >= 0 ? 1 : 0) + 0.2 * Math.min(1, Math.log10(av) / 7);
-      return { address: r.ethAddress.toLowerCase(), source: 'leaderboard', displayName: r.displayName, accountValue: av, allTime: at, month: mo, week: wk, pre };
-    }).sort((a, b) => b.pre - a.pre);
-
-    let vaultCands = [];
-    if (u.includeVaults) {
-      this.progress.phase = 'Downloading vaults';
-      try {
-        const vaults = await this.hl.vaults();
-        vaultCands = vaults.filter((v) => !v.summary.isClosed && num(v.summary.tvl) >= u.minVaultTvl && v.summary.relationship?.type !== 'child')
-          .map((v) => {
-            const at = (v.pnls || []).find((p) => p[0] === 'allTime')?.[1] || [];
-            const pnl = num(at[at.length - 1]);
-            return { address: v.summary.vaultAddress.toLowerCase(), source: 'vault', displayName: v.summary.name, leader: v.summary.leader, accountValue: num(v.summary.tvl), allTime: { pnl, roi: pnl / Math.max(1, num(v.summary.tvl)), vlm: 0 }, apr: v.apr, pre: 0 };
-          })
-          .filter((v) => v.allTime.pnl > 0)
-          .sort((a, b) => b.allTime.roi - a.allTime.roi)
-          .slice(0, 30);
-      } catch (e) { this.progress.errors.push(`vaults: ${e.message}`); }
-    }
-    const selected = cands.slice(0, u.deepScanCount);
-    const seen = new Set(selected.map((c) => c.address));
-    for (const v of vaultCands) if (!seen.has(v.address)) { selected.push(v); seen.add(v.address); }
-    this.universe = {
-      fetchedAt: Date.now(), totalRows: rows.length, sizeQualified: sized.length, prefiltered: cands.length,
-      candidates: selected, vaultCandidates: vaultCands.length,
-    };
-    fs.writeFileSync(path.join(this.dataDir, 'universe.json'), JSON.stringify(this.universe));
-    return this.universe;
+    return this.config.nTrialsOverride || Math.max(1000, this.stocksUniverse?.pool?.length || 0);
   }
 
   // ---------- Stage 1: quick screen (portfolio + positions, ~22 weight per wallet) ----------
   // Drops wallets that would fail cheap gates before spending ~600 weight on their fills and orders.
-  async quickScreen(c, { stocks = false } = {}) {
-    const g = stocks ? stocksConfig(this.config).gates : this.config.gates;
+  async quickScreen(c) {
+    const g = stocksConfig(this.config).gates;
     const [portfolio, state] = await Promise.all([this.hl.portfolio(c.address), this.hl.clearinghouseState(c.address)]);
     const all = (portfolio || []).find((p) => p[0] === 'perpAllTime' || p[0] === 'allTime')?.[1];
     const firstTs = all?.accountValueHistory?.[0]?.[0] ?? Date.now();
@@ -139,9 +93,9 @@ export class Scanner {
       if (g.drawdown.enabled && worst > 0.6) reasons.push(`lost ${Math.round(100 * Math.min(worst, 9.99))}% of equity from a PnL peak`);
     }
     if (g.leverage.enabled && lev > g.leverage.maxCurrentLeverage) reasons.push(`leverage ${lev.toFixed(1)}x now`);
-    // Stock candidates don't come from the leaderboard, so apply its size / profit / turnover prefilter here.
-    // portfolio covers every dex (an xyz-only wallet shows 0 on the main clearinghouse but its real equity here).
-    if (stocks) {
+    // Size / profit / turnover prefilter. portfolio covers every dex (an xyz-only wallet shows 0 on the main
+    // clearinghouse but its real equity here).
+    {
       const s = this.config.stocksScan;
       const eq = avs.length ? avs[avs.length - 1] : av;
       const allPnl = pnl.length ? pnl[pnl.length - 1] : 0;
@@ -167,14 +121,14 @@ export class Scanner {
     const dexes = this.dexesFor(fills);
     const states = await Promise.all(dexes.map((d) => this.hl.clearinghouseState(addr, d).catch(() => null)));
     const raw = { addr, fetchedAt: Date.now(), fills, portfolio: pf, orders, ledger, subs, agents, dexes, states };
-    // Raw data is kept (gzipped) so analysis changes can be re-run offline: `node server/cli.js reanalyze`.
+    // Raw data is kept (gzipped) so analysis changes can be re-run offline (Scanner.reanalyzeAll).
     fs.writeFileSync(path.join(this.rawDir, `${addr}.json.gz`), zlib.gzipSync(JSON.stringify(raw)));
     return raw;
   }
 
   // Two passes: a cheap one on the latest 2000 fills; only wallets that pass the style/asset/leverage gates on that
   // sample get the full fill history (which is most of the API cost).
-  async analyzeWallet(address, meta = {}, { portfolio, offline = false, twoPass = true, stocks = false } = {}) {
+  async analyzeWallet(address, meta = {}, { portfolio, offline = false, twoPass = true } = {}) {
     const addr = address.toLowerCase();
     let raw;
     if (offline) raw = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(this.rawDir, `${addr}.json.gz`))));
@@ -183,7 +137,7 @@ export class Scanner {
       raw = await this.fetchRaw(addr, portfolio, { pages: 0 });
       const first = this.computeFor(addr, raw, meta, false);
       const cheap = ['active', 'style', 'assetClass', 'leverage', 'openRisk', 'stocks'];
-      const ok = evaluateGates(first.metrics, stocks ? stocksConfig(this.config) : this.config).filter((g) => cheap.includes(g.id) && g.enabled).every((g) => g.pass);
+      const ok = evaluateGates(first.metrics, stocksConfig(this.config)).filter((g) => cheap.includes(g.id) && g.enabled).every((g) => g.pass);
       if (ok && raw.fills.length >= 2000) raw = await this.fetchRaw(addr, portfolio, { prev: raw });
     }
     return this.finishAnalysis(addr, raw, meta, offline);
@@ -193,7 +147,7 @@ export class Scanner {
     const { fills, orders, ledger, states } = raw;
     return computeMetrics({
       address: addr, fills, portfolio: raw.portfolio, orders, ledger, states, nTrials: this.nTrials(), topK: this.config.finalists.count,
-      now: offline ? raw.fetchedAt : Date.now(), cfg: this.config.gates.riskManagement, prices, mtmCfg: this.config.gates.bagHolding,
+      now: offline ? raw.fetchedAt : Date.now(), cfg: stocksConfig(this.config).gates.riskManagement, prices, mtmCfg: stocksConfig(this.config).gates.bagHolding,
     });
   }
 
@@ -230,7 +184,7 @@ export class Scanner {
   async reanalyzeAll() {
     for (const f of fs.readdirSync(this.rawDir)) {
       const addr = f.replace('.json.gz', '');
-      const meta = this.analyses.get(addr)?.meta || this.universe?.candidates.find((c) => c.address === addr) || {};
+      const meta = this.analyses.get(addr)?.meta || {};
       try { await this.analyzeWallet(addr, meta, { offline: true }); } catch (e) { console.error(addr, e.message); }
     }
     this.computeEntities();
@@ -240,51 +194,6 @@ export class Scanner {
     const set = new Set(['']);
     for (const f of fills) if (f.coin.includes(':')) set.add(f.coin.split(':')[0]);
     return [...set];
-  }
-
-  async runScan({ refreshUniverse = true, maxAgeHours = 24 } = {}) {
-    if (this.running) return;
-    this.running = true;
-    this.stopRequested = false;
-    this.progress = { phase: 'starting', done: 0, total: 0, current: null, errors: [], startedAt: Date.now() };
-    try {
-      await this.loadMeta();
-      if (refreshUniverse || !this.universe) await this.refreshUniverse();
-      const todo = this.universe.candidates.filter((c) => {
-        const a = this.analyses.get(c.address);
-        const sc = this.screened?.[c.address];
-        if (sc && Date.now() - sc.at < maxAgeHours * 3600e3) return false;
-        return !a || Date.now() - a.scannedAt > maxAgeHours * 3600e3;
-      });
-      this.progress = { ...this.progress, phase: 'Scanning', total: todo.length, done: 0, screenedOut: 0 };
-      this.screened = this.screened || {};
-      for (const c of todo) {
-        if (this.stopRequested) break;
-        this.progress.current = c.address;
-        try {
-          const q = await this.quickScreen(c);
-          if (!q.pass) {
-            this.screened[c.address] = { at: Date.now(), reasons: q.reasons };
-            this.progress.screenedOut++;
-          } else {
-            await this.analyzeWallet(c.address, c, { portfolio: q.portfolio });
-          }
-        } catch (e) { this.progress.errors.push(`${c.address}: ${e.message}`); }
-        this.progress.done++;
-        if (this.progress.done % 20 === 0) { await this.checkFunders(); this.computeEntities(); }
-      }
-      await this.checkFunders();
-      fs.writeFileSync(path.join(this.dataDir, 'screened.json'), JSON.stringify(this.screened));
-      this.computeEntities();
-      this.progress.phase = this.stopRequested ? 'stopped' : 'done';
-    } catch (e) {
-      this.progress.phase = 'error';
-      this.progress.errors.push(e.message);
-    } finally {
-      this.progress.current = null;
-      this.running = false;
-    }
-    this.refreshLive().catch(() => {});
   }
 
   async loadMeta() {
@@ -337,11 +246,6 @@ export class Scanner {
     for (const [root, members] of Object.entries(groups)) for (const m of members) this.entities[m] = members.length > 1 ? root : m;
   }
 
-  // ---------- Ranking ----------
-  ranking() {
-    const list = [...this.analyses.values()].map((a) => ({ ...a, entity: this.entities[a.metrics.address] || a.metrics.address }));
-    return rankWallets(list, this.config, this.nTrials());
-  }
 
   // ---------- Stage 3: live tracking of finalists and followed wallets ----------
   // Positions + recent fills for one wallet: ~2 weight per dex for positions, 20+ for fills.
@@ -363,9 +267,8 @@ export class Scanner {
   }
 
   trackedAddresses() {
-    const { finalists } = this.ranking();
     const stocks = this.stocksRanking().finalists;
-    return [...new Set([...stocks.map((f) => f.metrics.address), ...finalists.map((f) => f.metrics.address), ...Object.keys(this.follows)])];
+    return [...new Set([...stocks.map((f) => f.metrics.address), ...Object.keys(this.follows)])];
   }
 
   // addrs = null refreshes everything tracked (finalists + followed) and drops wallets no longer tracked.
@@ -413,7 +316,7 @@ export class Scanner {
   }
 
   followedList() {
-    const { rows } = this.ranking();
+    const { rows } = this.stocksRanking();
     const byAddr = new Map(rows.map((r, i) => [r.metrics.address, { r, rank: i + 1 }]));
     return Object.entries(this.follows).map(([address, f]) => {
       const hit = byAddr.get(address);
@@ -585,12 +488,12 @@ export class Scanner {
       if (this.stopRequested) break;
       this.progress.current = u.address;
       try {
-        const q = await this.quickScreen(u, { stocks: true });
+        const q = await this.quickScreen(u);
         if (!q.pass) { screened[u.address] = { at: Date.now(), reasons: q.reasons }; this.progress.screenedOut++; }
         else {
           const prev = this.analyses.get(u.address)?.meta;
           const meta = { ...(prev || {}), displayName: prev?.displayName || u.displayName, source: prev?.source || (u.lb ? 'leaderboard' : 'stocks') };
-          const a = await this.analyzeWallet(u.address, meta, { portfolio: q.portfolio, stocks: true });
+          const a = await this.analyzeWallet(u.address, meta, { portfolio: q.portfolio });
           screened[u.address] = { at: Date.now(), analysed: true, share: a.metrics.stocks?.share };
         }
       } catch (e) { this.progress.errors.push(`${u.address}: ${e.message}`); }
@@ -666,9 +569,7 @@ export class Scanner {
   }
 
   // Luck benchmark for the Stocks tab: the wallets this search actually compared, i.e. every stock trader seen.
-  stocksTrials() {
-    return this.config.nTrialsOverride || Math.max(1000, this.stocksUniverse?.pool?.length || 0) || this.nTrials();
-  }
+  stocksTrials() { return this.nTrials(); }
 
   signalsView() {
     const list = this.followedList();
@@ -683,20 +584,6 @@ export class Scanner {
     return { ...view, followed: list, events, marks, positions, updatedAt: this.live.updatedAt };
   }
 
-  consensusView() {
-    const { finalists } = this.ranking();
-    const w = this.config.extended?.weight ?? 0.5;
-    const info = Object.fromEntries(finalists.map((f) => [f.metrics.address, { address: f.metrics.address, score: f.tier === 'extended' ? f.score * w : f.score, rawScore: f.score, tier: f.tier, entity: f.entity, accountValue: this.live.equity[f.metrics.address] || f.metrics.accountValue }]));
-    const cons = consensus(Object.values(info), this.live.positions, this.live.openTimes, this.config.signals);
-    const fills = Object.fromEntries(Object.keys(info).map((a) => [a, this.live.fills[a] || []]));
-    const events = tradeEvents(fills, info, this.config.signals);
-    const alerts = clusterAlerts(events, this.config.signals);
-    for (const r of cons.rows) {
-      const m = this.live.market[r.coin];
-      if (m) Object.assign(r, { mark: m.mark, change24h: m.prev ? m.mark / m.prev - 1 : null, funding: m.funding });
-    }
-    return { ...cons, events, alerts, updatedAt: this.live.updatedAt };
-  }
 }
 
 function readJson(p) {
