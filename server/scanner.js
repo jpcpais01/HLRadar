@@ -562,11 +562,12 @@ export class Scanner {
     this.stocksUniverse.pool = [...pool.values()].sort((a, b) => (b.lb ? 1 : 0) - (a.lb ? 1 : 0) || b.ntl - a.ntl).slice(0, 20000);
   }
 
-  async screenStockPool(maxAgeHours) {
+  // lbOnly: only wallets the leaderboard sweep found. Returns how many wallets were screened.
+  async screenStockPool(maxAgeHours, { lbOnly = false } = {}) {
     const s = this.config.stocksScan;
     const screened = (this.stocksUniverse.screened ||= {});
     const fresh = (t) => t && Date.now() - t < maxAgeHours * 3600e3;
-    const todo = this.stocksUniverse.pool.filter((u) => !fresh(screened[u.address]?.at) && !fresh(this.analyses.get(u.address)?.scannedAt)).slice(0, s.maxCandidates);
+    const todo = this.stocksUniverse.pool.filter((u) => (!lbOnly || u.lb) && !fresh(screened[u.address]?.at) && !fresh(this.analyses.get(u.address)?.scannedAt)).slice(0, s.maxCandidates);
     this.progress = { ...this.progress, phase: 'Screening stock traders', total: todo.length, done: 0, screenedOut: 0 };
     for (const u of todo) {
       if (this.stopRequested) break;
@@ -588,15 +589,19 @@ export class Scanner {
     this.saveStocksUniverse();
     await this.checkFunders();
     this.computeEntities();
+    return todo.length;
   }
 
   // One run: (leaderboard sweep, at most weekly per wallet) -> sample live stock trades -> screen + deep-scan new wallets.
   // watch = true repeats sample + screen until stopped, so traders who only trade now and then get caught too.
-  async runStocksScan({ sampleMinutes = this.config.stocksScan.sampleMinutes, maxAgeHours = this.config.stocksScan.maxAgeHours, watch = false, leaderboard = true } = {}) {
+  // mode 'leaderboard': only the leaderboard sweep, then every wallet it found is screened (no live watching).
+  // hours: with watch, stop after this many hours (the "Watch 24 hours" button).
+  async runStocksScan({ sampleMinutes = this.config.stocksScan.sampleMinutes, maxAgeHours = this.config.stocksScan.maxAgeHours, watch = false, leaderboard = true, mode = null, hours = null } = {}) {
     if (this.running) return { started: false, reason: 'a scan or refresh is already running' };
     this.running = true;
     this.stopRequested = false;
-    this.progress = { phase: 'Finding stock & ETF markets', job: 'stocks', watch, cycle: 0, done: 0, total: 0, current: null, errors: [], startedAt: Date.now() };
+    const until = hours ? Date.now() + hours * 3600e3 : null;
+    this.progress = { phase: 'Finding stock & ETF markets', job: 'stocks', mode: mode || (watch ? 'watch' : 'once'), watch, until, cycle: 0, done: 0, total: 0, current: null, errors: [], startedAt: Date.now() };
     (async () => {
       try {
         await this.loadMeta();
@@ -607,11 +612,17 @@ export class Scanner {
           try { this.addToPool(await this.leaderboardStockTraders(markets)); this.saveStocksUniverse(); }
           catch (e) { this.progress.errors.push(`leaderboard: ${e.message}`); }
         }
+        if (mode === 'leaderboard') {
+          // Screen everything the sweep found, 400 at a time, until none is left.
+          while (!this.stopRequested && await this.screenStockPool(maxAgeHours, { lbOnly: true }) > 0) { /* next batch */ }
+          this.progress.phase = this.stopRequested ? 'stopped' : 'done';
+          return;
+        }
         do {
-          if (this.stopRequested) break;
+          if (this.stopRequested || (until && Date.now() > until)) break;
           this.progress.cycle++;
           if (this.progress.cycle > 1) { markets = await this.stockMarkets().catch(() => markets); this.stocksUniverse.markets = markets; }
-          this.progress = { ...this.progress, phase: `${watch ? `Watching (round ${this.progress.cycle}): s` : 'S'}ampling trades on ${markets.length} stock & ETF markets`, total: Math.round(sampleMinutes * 60), done: 0 };
+          this.progress = { ...this.progress, phase: `${watch ? `Watching (round ${this.progress.cycle}${until ? `, ${Math.max(0, (until - Date.now()) / 3600e3).toFixed(1)}h left` : ''}): s` : 'S'}ampling trades on ${markets.length} stock & ETF markets`, total: Math.round(sampleMinutes * 60), done: 0 };
           const sample = await this.sampleStockTraders(markets, sampleMinutes);
           this.addToPool(sample.users);
           Object.assign(this.stocksUniverse, {
@@ -620,7 +631,7 @@ export class Scanner {
           });
           this.saveStocksUniverse();
           await this.screenStockPool(maxAgeHours);
-        } while (watch && !this.stopRequested);
+        } while (watch && !this.stopRequested && !(until && Date.now() > until));
         this.progress.phase = this.stopRequested ? 'stopped' : 'done';
       } catch (e) {
         this.progress.phase = 'error';
