@@ -134,3 +134,101 @@ export function clusterAlerts(events, cfg = {}) {
     .map((g) => ({ ...g, entities: g.entities.size }))
     .sort((a, b) => b.entities - a.entities || b.notional - a.notional);
 }
+
+// Largest group of entries that fall inside one window of `windowMs` (entries: [{time, ...}] sorted by time).
+export function tightestWindow(entries, windowMs) {
+  const s = [...entries].sort((a, b) => a.time - b.time);
+  let best = { n: s.length ? 1 : 0, spanMs: 0, from: s[0]?.time ?? null, to: s[0]?.time ?? null };
+  for (let i = 0, j = 0; j < s.length; j++) {
+    while (s[j].time - s[i].time > windowMs) i++;
+    const n = j - i + 1;
+    if (n > best.n || (n === best.n && s[j].time - s[i].time < best.spanMs)) best = { n, spanMs: s[j].time - s[i].time, from: s[i].time, to: s[j].time };
+  }
+  return best;
+}
+
+const STATUS_RANK = { consensus: 0, contested: 1, split: 2, single: 3 };
+
+// Consensus among the wallets the user follows.
+// wallets: [{address, entity, score, tier, accountValue}]; positions/openTimes as in consensus(); events from tradeEvents()
+// over the followed wallets' recent fills; market: {coin: {mark}}.
+// A coin is a signal when 2+ independent followed traders (wallets linked by funding count once) hold it on the same side.
+export function followedConsensus(wallets, positions, openTimes = {}, events = [], market = {}, cfg = {}) {
+  const windowMs = (cfg.clusterMinutes ?? 15) * 60e3;
+  const freshMs = (cfg.freshHours ?? 48) * 3600e3;
+  const now = cfg.now ?? Date.now();
+  const byAddr = Object.fromEntries(wallets.map((w) => [w.address, w]));
+  const entityOf = (a) => byAddr[a]?.entity || a;
+
+  const coins = new Map();
+  for (const w of wallets) {
+    for (const p of positions[w.address] || []) {
+      if (!coins.has(p.coin)) coins.set(p.coin, { coin: p.coin, cls: classify(p.coin), holders: [] });
+      const eq = Math.max(0, w.accountValue || 0);
+      coins.get(p.coin).holders.push({
+        address: w.address, entity: entityOf(w.address), score: w.score, tier: w.tier, side: p.side, szi: p.szi, notional: p.notional,
+        entryPx: p.entryPx, markPx: p.markPx, uPnl: p.uPnl, leverage: p.leverage, liqPx: p.liqPx, exposure: eq ? p.notional / eq : null,
+        opened: openTimes[w.address]?.[p.coin] ?? null,
+      });
+    }
+  }
+
+  const sideSummary = (hs) => {
+    const qty = hs.reduce((s, h) => s + Math.abs(h.szi || 0), 0);
+    const opened = hs.map((h) => h.opened).filter(Boolean);
+    // One entry time per trader: the earliest of its wallets.
+    const perEntity = new Map();
+    for (const h of hs) if (h.opened) perEntity.set(h.entity, Math.min(perEntity.get(h.entity) ?? Infinity, h.opened));
+    return {
+      traders: new Set(hs.map((h) => h.entity)).size, wallets: hs.length,
+      notional: hs.reduce((s, h) => s + h.notional, 0), uPnl: hs.reduce((s, h) => s + h.uPnl, 0),
+      avgEntry: qty ? hs.reduce((s, h) => s + h.entryPx * Math.abs(h.szi || 0), 0) / qty : null,
+      firstOpen: opened.length ? Math.min(...opened) : null, lastOpen: opened.length ? Math.max(...opened) : null,
+      spreadMs: opened.length > 1 ? Math.max(...opened) - Math.min(...opened) : null,
+      tight: tightestWindow([...perEntity.values()].map((time) => ({ time })), windowMs),
+    };
+  };
+
+  const rows = [];
+  for (const c of coins.values()) {
+    const longs = c.holders.filter((h) => h.side > 0), shorts = c.holders.filter((h) => h.side < 0);
+    const L = sideSummary(longs), S = sideSummary(shorts);
+    const side = L.traders > S.traders ? 1 : S.traders > L.traders ? -1 : 0;
+    const agree = side > 0 ? L : side < 0 ? S : null;
+    const against = side > 0 ? S : side < 0 ? L : null;
+    const total = new Set(c.holders.map((h) => h.entity)).size;
+    const status = total < 2 ? 'single' : side === 0 ? 'split' : agree.traders >= 2 ? (against.traders ? 'contested' : 'consensus') : 'split';
+    const mark = market[c.coin]?.mark || c.holders[0]?.markPx || null;
+    const lead = agree || (L.notional >= S.notional ? L : S);
+    rows.push({
+      coin: c.coin, cls: c.cls, mark, side, status, total,
+      agree: agree?.traders ?? 0, against: against?.traders ?? 0, long: L, short: S,
+      avgEntry: lead.avgEntry,
+      // How far price has moved from the agreeing side's average entry, in their favour (+) or against them (-).
+      moveFromEntry: mark && lead.avgEntry && side ? side * (mark / lead.avgEntry - 1) : null,
+      clustered: !!agree && agree.tight.n >= 2,
+      fresh: !!agree?.lastOpen && now - agree.lastOpen <= freshMs,
+      change24h: market[c.coin]?.prev ? market[c.coin].mark / market[c.coin].prev - 1 : null,
+      funding: market[c.coin]?.funding ?? null,
+      holders: c.holders.sort((a, b) => (b.side === side) - (a.side === side) || (a.opened ?? Infinity) - (b.opened ?? Infinity)),
+    });
+  }
+  rows.sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || b.agree - a.agree || b.clustered - a.clustered
+    || (b.fresh - a.fresh) || (b.long.notional + b.short.notional) - (a.long.notional + a.short.notional));
+
+  // Recent entries where 2+ followed traders opened the same coin and side; tight = the most that got in within the window.
+  const held = (addr, coin, side) => (positions[addr] || []).some((p) => p.coin === coin && p.side === side);
+  const clusters = clusterAlerts(events, cfg).map((g) => {
+    const firstByEntity = new Map();
+    for (const e of g.events) firstByEntity.set(e.entity, Math.min(firstByEntity.get(e.entity) ?? Infinity, e.time));
+    const tight = tightestWindow([...firstByEntity.values()].map((time) => ({ time })), windowMs);
+    const stillHolding = new Set(g.events.filter((e) => held(e.address, g.coin, g.side)).map((e) => e.entity)).size;
+    return { ...g, tight, stillHolding, clustered: tight.n >= 2 };
+  }).sort((a, b) => b.clustered - a.clustered || b.tight.n - a.tight.n || b.last - a.last);
+
+  return {
+    rows, clusters,
+    nWallets: wallets.length, nTraders: new Set(wallets.map((w) => entityOf(w.address))).size,
+    windowMinutes: windowMs / 60e3, freshHours: freshMs / 3600e3,
+  };
+}

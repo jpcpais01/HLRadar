@@ -6,7 +6,7 @@ import { HLClient } from './hl.js';
 import { computeMetrics, buildTrades, parsePositions } from './analyze.js';
 import { setMeta } from './assets.js';
 import { DEFAULT_CONFIG, mergeConfig, rankWallets, evaluateGates } from './filters.js';
-import { consensus, tradeEvents, clusterAlerts } from './consensus.js';
+import { consensus, tradeEvents, clusterAlerts, followedConsensus } from './consensus.js';
 import { PriceStore } from './prices.js';
 
 const DAY = 86400e3;
@@ -26,6 +26,7 @@ export class Scanner {
     fs.mkdirSync(this.rawDir, { recursive: true });
     this.screened = readJson(path.join(dataDir, 'screened.json')) || {};
     this.funders = readJson(path.join(dataDir, 'funders.json')) || {};
+    this.follows = readJson(path.join(dataDir, 'follows.json')) || {}; // {address: {addedAt}}
     this.config = mergeConfig(DEFAULT_CONFIG, readJson(path.join(dataDir, 'config.json')));
     this.hl = new HLClient({ cacheDir: path.join(dataDir, 'cache'), weightPerMinute: this.config.scan.weightPerMinute });
     this.prices = new PriceStore({ hl: this.hl, dir: path.join(dataDir, 'prices') });
@@ -37,7 +38,7 @@ export class Scanner {
     }
     this.entities = {};
     this.computeEntities();
-    this.live = { updatedAt: 0, positions: {}, fills: {}, openTimes: {}, market: {} };
+    this.live = { updatedAt: 0, positions: {}, fills: {}, openTimes: {}, equity: {}, fetchedAt: {}, market: {} };
     this.progress = { phase: 'idle', done: 0, total: 0, current: null, errors: [], startedAt: null };
     this.running = false;
     this.stopRequested = false;
@@ -325,46 +326,140 @@ export class Scanner {
     return rankWallets(list, this.config, this.nTrials());
   }
 
-  // ---------- Stage 3: live tracking of finalists ----------
-  async refreshLive() {
+  // ---------- Stage 3: live tracking of finalists and followed wallets ----------
+  // Positions + recent fills for one wallet: ~2 weight per dex for positions, 20+ for fills.
+  async fetchLive(addr, since) {
+    const a = this.analyses.get(addr);
+    const states = await Promise.all((a?.dexes || ['']).map((d) => this.hl.clearinghouseState(addr, d).catch(() => null)));
+    const live = parsePositions(states);
+    const recent = await this.hl.info({ type: 'userFillsByTime', user: addr, startTime: since, aggregateByTime: true });
+    const fills = Array.isArray(recent) ? recent : [];
+    // When was each open position opened? Prefer a fresh opening fill, else the analysed open trade.
+    const openTimes = {};
+    for (const t of (a?.trades || []).filter((x) => x.isOpen)) openTimes[t.coin] = t.openTime;
+    for (const t of buildTrades(fills, addr).filter((x) => x.isOpen && !x.truncated)) openTimes[t.coin] = t.openTime;
+    this.live.positions[addr] = live.positions;
+    this.live.fills[addr] = fills;
+    this.live.openTimes[addr] = openTimes;
+    this.live.equity[addr] = live.accountValue;
+    this.live.fetchedAt[addr] = Date.now();
+  }
+
+  trackedAddresses() {
     const { finalists } = this.ranking();
+    return [...new Set([...finalists.map((f) => f.metrics.address), ...Object.keys(this.follows)])];
+  }
+
+  // addrs = null refreshes everything tracked (finalists + followed) and drops wallets no longer tracked.
+  async refreshLive(addrs = null) {
+    const all = addrs === null;
+    const list = all ? this.trackedAddresses() : addrs;
     const since = Date.now() - this.config.signals.freshHours * 3600e3;
-    const positions = {}, fills = {}, openTimes = {};
-    for (const f of finalists) {
-      const addr = f.metrics.address;
-      try {
-        const states = await Promise.all((f.dexes || ['']).map((d) => this.hl.clearinghouseState(addr, d).catch(() => null)));
-        const live = parsePositions(states);
-        positions[addr] = live.positions;
-        f.metrics.accountValue = live.accountValue || f.metrics.accountValue;
-        const recent = await this.hl.info({ type: 'userFillsByTime', user: addr, startTime: since, aggregateByTime: true });
-        fills[addr] = Array.isArray(recent) ? recent : [];
-        // When was each open position opened? Prefer a fresh opening fill, else the analysed open trade.
-        openTimes[addr] = {};
-        for (const t of f.trades.filter((x) => x.isOpen)) openTimes[addr][t.coin] = t.openTime;
-        for (const t of buildTrades(fills[addr], addr).filter((x) => x.isOpen && !x.truncated)) openTimes[addr][t.coin] = t.openTime;
-      } catch (e) { this.progress.errors.push(`live ${addr}: ${e.message}`); }
+    for (const addr of list) {
+      try { await this.fetchLive(addr, since); } catch (e) { this.progress.errors.push(`live ${addr}: ${e.message}`); }
     }
-    const market = {};
-    for (const dex of new Set(finalists.flatMap((f) => f.dexes || ['']))) {
+    if (all) {
+      const keep = new Set(list);
+      for (const k of ['positions', 'fills', 'openTimes', 'equity', 'fetchedAt']) for (const a of Object.keys(this.live[k])) if (!keep.has(a)) delete this.live[k][a];
+    }
+    const dexes = new Set(['', ...list.flatMap((a) => this.analyses.get(a)?.dexes || [''])]);
+    for (const dex of dexes) {
       try {
         const [meta, ctxs] = await this.hl.metaAndAssetCtxs(dex);
         meta.universe.forEach((a, i) => {
           const c = ctxs[i];
-          market[a.name] = { mark: num(c.markPx), prev: num(c.prevDayPx), funding: num(c.funding), oi: num(c.openInterest), vlm: num(c.dayNtlVlm) };
+          this.live.market[a.name] = { mark: num(c.markPx), prev: num(c.prevDayPx), funding: num(c.funding), oi: num(c.openInterest), vlm: num(c.dayNtlVlm) };
         });
       } catch { /* market context is optional */ }
     }
-    this.live = { updatedAt: Date.now(), positions, fills, openTimes, market };
+    this.live.updatedAt = Date.now();
     return this.live;
+  }
+
+  // ---------- Followed wallets ----------
+  setFollow(addresses, on) {
+    for (const a of addresses) {
+      const addr = String(a).toLowerCase();
+      if (!/^0x[0-9a-f]{40}$/.test(addr)) throw new Error(`not a wallet address: ${a}`);
+      if (on) this.follows[addr] ||= { addedAt: Date.now() };
+      else delete this.follows[addr];
+    }
+    fs.writeFileSync(path.join(this.dataDir, 'follows.json'), JSON.stringify(this.follows, null, 2));
+    return this.followedList();
+  }
+
+  followedList() {
+    const { rows } = this.ranking();
+    const byAddr = new Map(rows.map((r, i) => [r.metrics.address, { r, rank: i + 1 }]));
+    return Object.entries(this.follows).map(([address, f]) => {
+      const hit = byAddr.get(address);
+      const r = hit?.r;
+      return {
+        address, addedAt: f.addedAt, analysed: !!r, rank: hit?.rank ?? null, entity: r?.entity || address, name: r?.meta?.displayName,
+        score: r?.score ?? null, tier: r?.tier ?? null, failed: r?.failed || [], scannedAt: r?.scannedAt ?? null,
+        accountValue: this.live.equity[address] || r?.metrics.accountValue || 0, medianHoldHours: r?.metrics.medianHoldHours ?? null,
+        winRate: r?.metrics.winRate ?? null, totalPnl: r?.metrics.totalPnl ?? null,
+        nPositions: this.live.positions[address]?.length ?? null, liveAt: this.live.fetchedAt[address] || null,
+      };
+    }).sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
+  }
+
+  // Re-analyse (full fill history, gates, score) only the followed wallets, then refresh their positions.
+  // Shares the scanner's rate limiter, so it stays under the HL weight budget (~800 weight per wallet re-analysis).
+  async refreshFollowed({ reanalyze = true, maxAgeHours = this.config.signals.reanalyzeAfterHours ?? 1 } = {}) {
+    if (this.running) return { started: false, reason: 'a scan or refresh is already running' };
+    const addrs = Object.keys(this.follows);
+    this.running = true;
+    this.stopRequested = false;
+    this.progress = { phase: 'Refreshing followed positions', job: 'followed', done: 0, total: addrs.length, current: null, errors: [], startedAt: Date.now() };
+    (async () => {
+      try {
+        await this.loadMeta();
+        await this.refreshLive(addrs); // positions first, so Signals updates within seconds
+        const stale = addrs.filter((a) => {
+          const an = this.analyses.get(a);
+          return reanalyze && (!an || Date.now() - an.scannedAt > maxAgeHours * 3600e3);
+        });
+        this.progress = { ...this.progress, phase: 'Re-analysing followed wallets', done: 0, total: stale.length, skipped: addrs.length - stale.length };
+        for (const a of stale) {
+          if (this.stopRequested) break;
+          this.progress.current = a;
+          try { await this.analyzeWallet(a, this.analyses.get(a)?.meta || { source: 'followed' }); }
+          catch (e) { this.progress.errors.push(`${a}: ${e.message}`); }
+          this.progress.done++;
+        }
+        if (stale.length) { await this.checkFunders(); this.computeEntities(); }
+        this.progress.phase = 'Refreshing followed positions';
+        await this.refreshLive(addrs);
+        this.progress.phase = this.stopRequested ? 'stopped' : 'done';
+      } catch (e) {
+        this.progress.phase = 'error';
+        this.progress.errors.push(e.message);
+      } finally {
+        this.progress.current = null;
+        this.running = false;
+      }
+    })();
+    return { started: true, wallets: addrs.length };
+  }
+
+  signalsView() {
+    const list = this.followedList();
+    const wallets = list.map((w) => ({ address: w.address, entity: w.entity, score: w.score ?? 0, tier: w.tier, accountValue: w.accountValue }));
+    const info = Object.fromEntries(wallets.map((w) => [w.address, w]));
+    const fills = Object.fromEntries(wallets.map((w) => [w.address, this.live.fills[w.address] || []]));
+    const events = tradeEvents(fills, info, this.config.signals);
+    const view = followedConsensus(wallets, this.live.positions, this.live.openTimes, events, this.live.market, this.config.signals);
+    return { ...view, followed: list, events, updatedAt: this.live.updatedAt };
   }
 
   consensusView() {
     const { finalists } = this.ranking();
     const w = this.config.extended?.weight ?? 0.5;
-    const info = Object.fromEntries(finalists.map((f) => [f.metrics.address, { address: f.metrics.address, score: f.tier === 'extended' ? f.score * w : f.score, rawScore: f.score, tier: f.tier, entity: f.entity, accountValue: f.metrics.accountValue }]));
+    const info = Object.fromEntries(finalists.map((f) => [f.metrics.address, { address: f.metrics.address, score: f.tier === 'extended' ? f.score * w : f.score, rawScore: f.score, tier: f.tier, entity: f.entity, accountValue: this.live.equity[f.metrics.address] || f.metrics.accountValue }]));
     const cons = consensus(Object.values(info), this.live.positions, this.live.openTimes, this.config.signals);
-    const events = tradeEvents(this.live.fills, info, this.config.signals);
+    const fills = Object.fromEntries(Object.keys(info).map((a) => [a, this.live.fills[a] || []]));
+    const events = tradeEvents(fills, info, this.config.signals);
     const alerts = clusterAlerts(events, this.config.signals);
     for (const r of cons.rows) {
       const m = this.live.market[r.coin];

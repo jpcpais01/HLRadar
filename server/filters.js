@@ -63,7 +63,7 @@ export const DEFAULT_CONFIG = {
   },
   // Number of "trials" for multiple-testing correction. 0 = use number of wallets that passed the size/volume prefilter.
   nTrialsOverride: 0,
-  signals: { bigTradeUsd: 250000, bigTradeEquityPct: 0.25, freshHours: 48 },
+  signals: { bigTradeUsd: 250000, bigTradeEquityPct: 0.25, freshHours: 48, clusterMinutes: 15, reanalyzeAfterHours: 1 },
 };
 
 export const GATE_INFO = {
