@@ -37,11 +37,13 @@ Don't use the root account's own key. Create a separate user that can only read 
 1. Start the app as usual: open a terminal in the HL Radar folder, run `npm start`, and open http://localhost:8787.
 2. Go to **Settings** and find **Import from Hyperliquid's archive**.
 3. Paste the **Access key ID** and the **Secret access key**, and leave **Days** at 7.
-4. Click **Estimate**. It lists the files, which costs a fraction of a cent, and shows something like "170 files, 6.1 GB, about $0.70, or $0.00 within AWS's free 100 GB a month".
+4. Optional: click **Test key**. It makes three tiny calls that cost well under a cent: who the key belongs to, listing yesterday's folder, and reading 1 KB of one file. Each shows a ✓ or AWS's exact error.
+5. Click **Estimate**. It lists the files, which costs a fraction of a cent, and shows something like "170 files, 6.1 GB, about $0.70, or $0.00 within AWS's free 100 GB a month".
    - If it says `InvalidAccessKeyId` or `SignatureDoesNotMatch`, the key was pasted wrong. Paste it again.
    - If it says `AccessDenied`: in IAM open **Users**, then your user, then the **Permissions** tab. It must list `AmazonS3ReadOnlyAccess` (step 2.4). If you attached it to a group or another user, attach it to the user that owns this key. On the **Security credentials** tab the key must say **Active**. A brand-new AWS account can take a few minutes to activate, so try again shortly.
-5. Click **Download and check**. The top of the page shows the progress: first the download (about 10 to 30 minutes on a normal connection), then the number of stock traders found. Then the app checks each wallet, which takes a few hours for thousands of wallets because of Hyperliquid's rate limit. Wallets that pass appear on **Traders** as it goes.
-6. You can close the browser tab, but keep the terminal running. **Stop** ends it at any time, and wallets already checked are kept.
+   - If the AWS console shows "explicit deny in a service control policy", the account is still on AWS's **Free plan**, which blocks paid downloads like this one. Upgrade to the paid plan: open **Billing and Cost Management**, then **Upgrade plan**. The block can take a while to lift after the upgrade, so press **Test key** again later.
+6. Click **Download and check**. The top of the page shows the progress: first the download (about 10 to 30 minutes on a normal connection), then the number of stock traders found. Then the app checks each wallet, which takes a few hours for thousands of wallets because of Hyperliquid's rate limit. Wallets that pass appear on **Traders** as it goes.
+7. You can close the browser tab, but keep the terminal running. **Stop** ends it at any time, and wallets already checked are kept.
 
 The app saves the key in `data\aws.json` on your computer, so next time you only click **Estimate** and **Download and check**. It is never sent anywhere except to AWS.
 
