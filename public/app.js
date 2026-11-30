@@ -297,10 +297,16 @@ function renderCopy(el, c, head) {
 
 
 // Wallets you follow, with an add-by-address box (bottom of the Copy page).
-const followedBlock = `<h2>Wallets you follow</h2><div style="display:flex;gap:8px;margin-bottom:10px"><input id="faddr" placeholder="0x… address to follow" class="inp"/><button class="btn" id="fadd">Follow</button></div><div id="flist" class="card"></div>`;
+const followedBlock = `<h2>Wallets you follow <span class="muted" id="fcount"></span></h2><div id="fclean"></div><div style="display:flex;gap:8px;margin-bottom:10px"><input id="faddr" placeholder="0x… address to follow" class="inp"/><button class="btn" id="fadd">Follow</button></div><div id="flist" class="card"></div>`;
 function drawFollowed(c) {
+  // Wallets followed earlier (e.g. crypto finalists) that hardly trade stocks only slow updates down: offer to drop them.
+  const noStocks = c.followed.filter((w) => w.analysed && (w.stockShare ?? 0) < 0.2);
+  $('#fcount').textContent = `(${c.followed.length})`;
+  $('#fclean').innerHTML = noStocks.length ? `<p><button class="btn sm" id="funf" title="${esc(noStocks.map((w) => short(w.address)).join(', '))}">Unfollow the ${noStocks.length} that hardly trade stocks</button></p>` : '';
+  $('#funf')?.addEventListener('click', () => setFollow(noStocks.map((w) => w.address), false));
   table($('#flist'), c.followed, [
       { key: 'address', label: 'Wallet', l: true, fmt: (w) => `${followBtn(w.address)} <span class="mono">${short(w.address)}</span> ${w.name ? `<span class="muted">${esc(w.name)}</span>` : ''}${w.entity !== w.address ? '<span class="chip" title="linked by funding to another scanned wallet">linked</span>' : ''}` },
+      { key: 'stockShare', label: 'In stocks', fmt: (w) => pct(w.stockShare, 0), tip: 'share of their trading volume in stocks, indices and ETFs' },
       { key: 'accountValue', label: 'Account', fmt: (w) => usd(w.accountValue) },
       { key: 'totalPnl', label: 'Profit (all assets)', fmt: (w) => usd(w.totalPnl), cls: (w) => sgn(w.totalPnl) },
       { key: 'winRate', label: 'Win', fmt: (w) => pct(w.winRate, 0) },
@@ -364,7 +370,7 @@ async function renderSignals(sig) {
   const live = c.rows.filter((r) => r.status === 'consensus' || r.status === 'contested');
   const busy = STATUS?.running;
   const job = busy && STATUS.progress.job === 'followed';
-  const refreshBtn = `<button class="btn" id="frefresh" ${!c.followed.length || busy ? 'disabled' : ''} title="Re-downloads the history of the wallets you follow and refreshes their positions. Happens on its own every couple of minutes.">${job ? `Updating ${STATUS.progress.done}/${STATUS.progress.total}…` : 'Update now'}</button>`;
+  const refreshBtn = `<button class="btn" id="frefresh" ${!c.followed.length || busy ? 'disabled' : ''} title="Re-reads positions and recent trades of every wallet you follow (seconds). Wallets last analysed over a day ago also get a full re-analysis. New trades already arrive live; positions also refresh every 2 minutes on their own.">${job ? `Updating ${STATUS.progress.done}/${STATUS.progress.total}…` : 'Update now'}</button>`;
   const copy = SIG_MODE === 'copy';
   const modeToggle = `<div class="seg" role="tablist"><button data-mode="copy" class="${copy ? 'active' : ''}">All trades</button><button data-mode="consensus" class="${copy ? '' : 'active'}">Where they agree</button></div>`;
   const head = `${pageHead({ label: 'copy', title: copy ? 'Every <em>trade</em> they make' : 'Where they <em>agree</em>',

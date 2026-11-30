@@ -68,7 +68,7 @@ export const DEFAULT_CONFIG = {
   // ---- Stocks & ETFs discovery (Stocks tab). Most HIP-3 stock traders are not on the main leaderboard, so candidates
   // come from sampling live trades on the stock/ETF markets of every builder dex (xyz:NVDA, xyz:XYZ100, ...). ----
   stocksScan: { sampleMinutes: 20, minMarketVolume: 250000, maxCandidates: 400, minAccountValue: 10000, minAllTimePnl: 5000, maxMonthlyTurnover: 800, maxAgeHours: 24 },
-  signals: { bigTradeUsd: 250000, bigTradeEquityPct: 0.25, freshHours: 48, clusterMinutes: 15, reanalyzeAfterHours: 1 },
+  signals: { bigTradeUsd: 250000, bigTradeEquityPct: 0.25, freshHours: 48, clusterMinutes: 15, reanalyzeAfterHours: 24 },
 };
 
 // Traders tab gates: the same checks, tuned for stock traders (holds up to 3 weeks, smaller size bar, stocks gate on).
