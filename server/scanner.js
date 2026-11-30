@@ -28,6 +28,8 @@ export class Scanner {
     this.funders = readJson(path.join(dataDir, 'funders.json')) || {};
     this.follows = readJson(path.join(dataDir, 'follows.json')) || {}; // {address: {addedAt}}
     this.config = mergeConfig(DEFAULT_CONFIG, readJson(path.join(dataDir, 'config.json')));
+    // Old default re-analysed followed wallets every hour (slow, and positions/trades are live anyway): now daily.
+    if (this.config.signals.reanalyzeAfterHours === 1) this.config.signals.reanalyzeAfterHours = 24;
     this.hl = new HLClient({ cacheDir: path.join(dataDir, 'cache'), weightPerMinute: this.config.scan.weightPerMinute });
     this.prices = new PriceStore({ hl: this.hl, dir: path.join(dataDir, 'prices') });
     this.universe = readJson(path.join(dataDir, 'universe.json'));
@@ -367,13 +369,19 @@ export class Scanner {
   }
 
   // addrs = null refreshes everything tracked (finalists + followed) and drops wallets no longer tracked.
-  async refreshLive(addrs = null) {
+  // onEach is called after each wallet (progress counting). 4 wallets at a time; the rate limiter still applies.
+  async refreshLive(addrs = null, { onEach = null } = {}) {
     const all = addrs === null;
     const list = all ? this.trackedAddresses() : addrs;
     const since = Date.now() - this.config.signals.freshHours * 3600e3;
-    for (const addr of list) {
-      try { await this.fetchLive(addr, since); } catch (e) { this.progress.errors.push(`live ${addr}: ${e.message}`); }
-    }
+    const queue = [...list];
+    await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => {
+      while (queue.length) {
+        const addr = queue.shift();
+        try { await this.fetchLive(addr, since); } catch (e) { this.progress.errors.push(`live ${addr}: ${e.message}`); }
+        onEach?.(addr);
+      }
+    }));
     if (all) {
       const keep = new Set(list);
       for (const k of ['positions', 'fills', 'openTimes', 'equity', 'fetchedAt']) for (const a of Object.keys(this.live[k])) if (!keep.has(a)) delete this.live[k][a];
@@ -414,7 +422,7 @@ export class Scanner {
         address, addedAt: f.addedAt, analysed: !!r, rank: hit?.rank ?? null, entity: r?.entity || address, name: r?.meta?.displayName,
         score: r?.score ?? null, tier: r?.tier ?? null, failed: r?.failed || [], scannedAt: r?.scannedAt ?? null,
         accountValue: this.live.equity[address] || r?.metrics.accountValue || 0, medianHoldHours: r?.metrics.medianHoldHours ?? null,
-        winRate: r?.metrics.winRate ?? null, totalPnl: r?.metrics.totalPnl ?? null,
+        winRate: r?.metrics.winRate ?? null, totalPnl: r?.metrics.totalPnl ?? null, stockShare: r?.metrics.stocks?.share ?? null,
         nPositions: this.live.positions[address]?.length ?? null, liveAt: this.live.fetchedAt[address] || null,
       };
     }).sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
@@ -422,21 +430,23 @@ export class Scanner {
 
   // Re-analyse (full fill history, gates, score) only the followed wallets, then refresh their positions.
   // Shares the scanner's rate limiter, so it stays under the HL weight budget (~800 weight per wallet re-analysis).
-  async refreshFollowed({ reanalyze = true, maxAgeHours = this.config.signals.reanalyzeAfterHours ?? 1 } = {}) {
+  // Positions and recent trades of every followed wallet (seconds), then a full re-analysis only of wallets whose
+  // analysis is older than signals.reanalyzeAfterHours (24h): their live trades already stream in.
+  async refreshFollowed({ reanalyze = true, maxAgeHours = this.config.signals.reanalyzeAfterHours ?? 24 } = {}) {
     if (this.running) return { started: false, reason: 'a scan or refresh is already running' };
     const addrs = Object.keys(this.follows);
     this.running = true;
     this.stopRequested = false;
-    this.progress = { phase: 'Refreshing followed positions', job: 'followed', done: 0, total: addrs.length, current: null, errors: [], startedAt: Date.now() };
+    this.progress = { phase: 'Updating positions', job: 'followed', done: 0, total: addrs.length, current: null, errors: [], startedAt: Date.now() };
     (async () => {
       try {
         await this.loadMeta();
-        await this.refreshLive(addrs); // positions first, so Signals updates within seconds
+        await this.refreshLive(addrs, { onEach: () => { this.progress.done++; } }); // positions first, so Copy updates within seconds
         const stale = addrs.filter((a) => {
           const an = this.analyses.get(a);
           return reanalyze && (!an || Date.now() - an.scannedAt > maxAgeHours * 3600e3);
         });
-        this.progress = { ...this.progress, phase: 'Re-analysing followed wallets', done: 0, total: stale.length, skipped: addrs.length - stale.length };
+        if (stale.length) this.progress = { ...this.progress, phase: 'Re-analysing (once a day)', done: 0, total: stale.length, skipped: addrs.length - stale.length };
         for (const a of stale) {
           if (this.stopRequested) break;
           this.progress.current = a;
@@ -444,9 +454,11 @@ export class Scanner {
           catch (e) { this.progress.errors.push(`${a}: ${e.message}`); }
           this.progress.done++;
         }
-        if (stale.length) { await this.checkFunders(); this.computeEntities(); }
-        this.progress.phase = 'Refreshing followed positions';
-        await this.refreshLive(addrs);
+        if (stale.length) {
+          await this.checkFunders(); this.computeEntities();
+          this.progress = { ...this.progress, phase: 'Updating positions', done: 0, total: stale.length };
+          await this.refreshLive(stale, { onEach: () => { this.progress.done++; } });
+        }
         this.progress.phase = this.stopRequested ? 'stopped' : 'done';
       } catch (e) {
         this.progress.phase = 'error';
