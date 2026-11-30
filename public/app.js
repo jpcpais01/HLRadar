@@ -502,15 +502,16 @@ async function renderStocks(st) {
   el.innerHTML = `
     <div class="sighead"><div><h2 style="margin:0">Stocks &amp; ETFs traders</h2>
       <p class="sub" style="margin:4px 0 0">Wallets that mostly trade single stocks, stock indices (Nasdaq-100 = XYZ100, S&amp;P 500) and ETFs on Hyperliquid's builder dexes, held ${hold(g.minHoldHours)} to ${hold(g.maxHoldHours)}. Same skill-vs-luck gates as the main radar, plus: ${pct(g.minShare, 0)}+ of volume in stocks/ETFs and a profitable stocks book; the size bar is lower (${usd(g.minVolume)} volume, ${usd(g.minMedianTradeNotional)} median trade) and the luck test counts the ${compact(s.nTrials)} stock traders compared, not the whole leaderboard.
-      Most of these traders are not on the main leaderboard, so <b>Find stock traders</b> samples live trades on every stock/ETF market for a while, then screens and deep-scans the wallets it saw.</p></div>
+      Many of these traders are not on the main leaderboard, and the main scan's top-600 pick leans to crypto, so <b>Find stock traders</b> checks which leaderboard wallets hold money on the stock dexes, samples live trades on every stock/ETF market for a while, then screens and deep-scans every wallet it found. <b>Keep watching</b> repeats the sampling and screening until you stop it.</p></div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <label class="muted">sample <input id="smin" type="number" min="1" max="240" value="${CONFIG.stocksScan.sampleMinutes}" class="inp" style="width:64px"/> min</label>
         <button class="btn primary" id="sscan" ${busy ? 'disabled' : ''}>${job ? `${esc(STATUS.progress.phase)} ${STATUS.progress.done}/${STATUS.progress.total}…` : 'Find stock traders'}</button>
+        ${job ? '' : `<button class="btn" id="swatch" ${busy ? 'disabled' : ''} title="Repeats: sample live trades for the minutes set, then screen and deep-scan every new wallet, until you press Stop scan. Leave it running for hours (e.g. overnight) to catch traders who only trade now and then.">Keep watching</button>`}
 <span id="smsg" class="muted" style="font-size:12px"></span></div></div>
     <div class="grid cols-4" style="margin-top:14px">
       <div class="card kpi"><div class="v">${core.length} + ${s.finalists.length - core.length}</div><div class="l">core + extended stock finalists</div></div>
       <div class="card kpi"><div class="v">${u.markets.length}</div><div class="l">stock/ETF markets with ${usd(CONFIG.stocksScan.minMarketVolume)}+ daily volume${u.fetchedAt ? ` (${ago(u.fetchedAt)})` : ''}</div></div>
-      <div class="card kpi"><div class="v">${u.pool.toLocaleString()}</div><div class="l">stock traders seen in ${u.sampledTrades.toLocaleString()} sampled trades</div></div>
+      <div class="card kpi"><div class="v">${u.pool.toLocaleString()}</div><div class="l">stock traders found: ${(u.pool - (u.fromLeaderboard || 0)).toLocaleString()} from ${u.sampledTrades.toLocaleString()} sampled trades, ${(u.fromLeaderboard || 0).toLocaleString()} leaderboard wallets holding stocks</div></div>
       <div class="card kpi"><div class="v">${s.rows.length}</div><div class="l">scanned wallets with 20%+ in stocks (${u.screenedOut} screened out early)</div></div>
     </div>
     <div class="grid cols-2" style="margin-top:14px">
@@ -528,13 +529,15 @@ async function renderStocks(st) {
     <h2>Other stock traders</h2><p class="sub">Scanned wallets with 20%+ of volume in stocks/ETFs that fail at least one gate (hover a chip for the gate).</p><div class="card" id="soth"></div>`;
   table($('#sfin'), s.finalists, stockCols(false), { sortKey: 'score', onClick: (r) => openWallet(r.address), empty: 'No stock finalists yet. Click "Find stock traders" (a 20 min sample plus screening takes 1-2h at the HL rate limit).' });
   table($('#soth'), others, stockCols(true), { sortKey: 'score', onClick: (r) => openWallet(r.address) });
-  $('#sscan').onclick = async () => {
+  const start = async (watch) => {
     $('#sscan').disabled = true;
-    try { const r = await api('/api/stocks/scan', { method: 'POST', body: JSON.stringify({ sampleMinutes: Number($('#smin').value) || CONFIG.stocksScan.sampleMinutes }) }); if (!r.started) $('#smsg').textContent = r.reason; }
+    try { const r = await api('/api/stocks/scan', { method: 'POST', body: JSON.stringify({ watch, sampleMinutes: Number($('#smin').value) || CONFIG.stocksScan.sampleMinutes }) }); if (!r.started) $('#smsg').textContent = r.reason; }
     catch (e) { $('#smsg').textContent = e.message; }
     await refreshStatus();
     renderStocks();
   };
+  $('#sscan').onclick = () => start(false);
+  $('#swatch')?.addEventListener('click', () => start(true));
   $('#sfollow')?.addEventListener('click', () => setFollow(core.slice(0, 10).map((r) => r.address), true));
 }
 
