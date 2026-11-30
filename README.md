@@ -30,7 +30,11 @@ Three pages. Explanations sit in hover tooltips (the small ? marks and column he
 |---|---|
 | **Traders** (home) | A **Check a wallet** box: paste any address to download its full history and run every Traders check on it (opens the wallet view, about a minute; longer while a search runs). One list of wallets that mostly trade stocks, stock indices (Nasdaq-100, S&P 500) and ETFs and pass every check, each with a Follow button. Two search buttons (also on Settings): **Check leaderboard** checks every sizeable, profitable leaderboard wallet for stock trading and analyses those that trade stocks (1-2 h); **Watch 24 hours** does that, then watches every live stock trade for 24 h and analyses each new wallet it sees (finds traders who are not on the leaderboard or trade rarely). Stop ends either. "Almost made it" and "How these were picked" (the funnel) are closed fold-outs |
 | **Copy** | For the wallets you follow (saved in `data/follows.json`), stocks and ETFs only: what they hold now, their latest trades (30, or all), and the followed list. **Where they agree** switches to assets 2+ independent followed traders hold on the same side. **Live**: new fills of followed wallets are pushed from Hyperliquid's websocket (`userFills`) the moment they happen and appear at the top of the page within about a second, with the delay shown; positions re-read right after. HL streams at most 10 wallets per IP, so wallets past 10 are polled every 4 s. **Alerts on** adds a beep and a desktop notification per stock trade. **Update now** re-reads followed wallets' positions (seconds) and re-analyses those last analysed over a day ago; positions also refresh every 2 min, even during a search |
-| **Settings** | The Traders checks in plain terms: a **stock share slider** (minimum % of trading volume in stocks/indices/ETFs, coins and commodities excluded), hold range, stock trades, track record, largest drop, leverage, account size, luck check. Changes re-rank instantly. Everything else (all gates and the search settings) is under **Advanced**, plus **Unfollow all** |
+| **Settings** | The Traders checks in plain terms: a **stock share slider** (minimum % of trading volume in stocks/indices/ETFs, coins and commodities excluded), hold range, stock trades, track record, largest drop, leverage, account size, luck check. Changes re-rank instantly. Everything else (all gates and the search settings) is under **Advanced**, plus **Unfollow all** and **Import from Hyperliquid's archive** (below) |
+
+### Import from Hyperliquid's archive
+
+Hyperliquid publishes every fill on S3 (`s3://hl-mainnet-node-data/node_fills_by_block/`, hourly `.lz4` files, requester pays). On Settings, paste an AWS access key (read-only S3 is enough), pick the days, press **Estimate** (lists the files: size and price, costs a fraction of a cent) and then **Download and check**. The app downloads each hour, keeps only the wallets that traded a stock market, adds them to the search pool and checks each one like any other search. About 0.9 GB per day of fills, so a week is about 6 GB: about $0.70 at AWS's $0.114/GB out of Tokyo, and free within the 100 GB/month AWS gives every account. The key is stored only in `data/aws.json`. Step-by-step for Windows: [docs/AWS_IMPORT.md](docs/AWS_IMPORT.md).
 
 Click any wallet for its full profile: realized equity curve, monthly returns, each gate with its numbers, skill-score breakdown, asset mix, stop-loss stats, funding counterparties, open positions and recent trades.
 
@@ -58,6 +62,10 @@ server/assets.js      Asset-class classification (incl. HIP-3 markets like xyz:N
 server/filters.js     Default config, the 16 gates, skill score, funnel
 server/consensus.js   Consensus per asset, trade events, clustered-entry alerts
 server/scanner.js     Orchestration: universe -> quick screen -> two-pass deep scan -> live tracking
+server/stream.js      Live fills of followed wallets (HL websocket -> SSE)
+server/aws.js         Minimal S3 client (Signature V4, requester pays)
+server/lz4.js         LZ4 frame decoder for the S3 archive
+server/s3import.js    Stock traders from Hyperliquid's fill archive
 server/index.js       HTTP server (JSON API + static dashboard)
 public/               Dashboard (vanilla JS + SVG charts, no build step)
 test/                 node:test suite

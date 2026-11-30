@@ -475,7 +475,7 @@ function searchInner(id) {
   const busy = STATUS?.running;
   const p = STATUS?.progress;
   if (busy && p.job === 'stocks') {
-    const what = p.mode === 'leaderboard' ? 'Checking leaderboard' : p.until ? `Watching, ${Math.max(0, (p.until - Date.now()) / 3600e3).toFixed(1)}h left` : 'Searching';
+    const what = p.mode === 's3' ? (p.done < p.total ? `Downloading archive, ${((p.bytes || 0) / 1e9).toFixed(1)} GB, ${(p.traders || 0).toLocaleString()} traders` : 'Checking archive wallets') : p.mode === 'leaderboard' ? 'Checking leaderboard' : p.until ? `Watching, ${Math.max(0, (p.until - Date.now()) / 3600e3).toFixed(1)}h left` : 'Searching';
     return `<span class="muted" title="${esc(p.phase)} ${p.done}/${p.total}">${what} · ${p.done}/${p.total}</span><button class="btn" data-stop>Stop</button>`;
   }
   return `<button class="btn" data-find="${id}" data-kind="leaderboard" ${busy ? 'disabled' : ''} title="Checks every sizeable, profitable leaderboard wallet for stock trading, then analyses the ones that trade stocks. About 1 to 2 hours.">Check leaderboard</button>
@@ -577,7 +577,9 @@ const PLAIN = [
 ];
 const LUCK = [['Strict', 0.5], ['Normal', 0.3], ['Loose', 0.15]];
 
+let S3SAVED = null, S3LAST = '';
 async function renderFilters() {
+  if (S3SAVED === null) S3SAVED = (await api('/api/s3/creds').catch(() => ({}))).keyId || '';
   const el = $('#tab-filters');
   const sg = CONFIG.stocksGates;
   const plainKeys = new Set(PLAIN.filter((p) => p.g).map((p) => `${p.g}.${p.k}`).concat('luck.minDeflatedSharpe'));
@@ -606,6 +608,20 @@ async function renderFilters() {
     <div class="card plain" style="margin-top:16px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
       <span>Following <b id="nfollow">${FOLLOWS.size}</b> wallet${FOLLOWS.size === 1 ? '' : 's'}</span>
       <button class="btn" id="unfall" ${FOLLOWS.size ? '' : 'disabled'} title="Stops following every wallet. Copy will be empty until you follow some again.">Unfollow all</button>
+    </div>
+
+    <div class="card plain" style="margin-top:16px">
+      <h3 style="margin-top:0">Import from Hyperliquid's archive ${tip("Downloads every fill of the last days from Hyperliquid's S3 archive, keeps each wallet that traded a stock market, then checks each one like any other search. Uses your own AWS access key, which pays the download (about 0.9 GB a day; AWS gives 100 GB a month free). The key stays on this computer.")}</h3>
+      <div class="pgrid">
+        <label><span>Access key ID</span><input data-watch="1" id="s3key" autocomplete="off" spellcheck="false" placeholder="${S3SAVED ? esc(S3SAVED) + ' (saved)' : 'AKIA…'}"/></label>
+        <label><span>Secret access key</span><input data-watch="1" id="s3secret" type="password" autocomplete="off" placeholder="${S3SAVED ? '(saved)' : ''}"/></label>
+        <label><span>Days</span><select data-watch="1" id="s3days">${[1, 2, 3, 4, 5, 6, 7, 14, 30].map((d) => `<option ${d === 7 ? 'selected' : ''}>${d}</option>`).join('')}</select></label>
+      </div>
+      <div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button class="btn" id="s3est" title="Lists the files only (costs a fraction of a cent). Shows the download size and price.">Estimate</button>
+        <button class="btn primary" id="s3go" disabled title="Downloads the files and adds every stock trader to the search.">Download and check</button>
+        <span id="s3msg" class="muted" style="font-size:13px">${S3LAST}</span>
+      </div>
     </div>
 
     <details class="fold" data-fold="adv" ${FOLDS.has('adv') ? 'open' : ''}><summary title="Every check behind the Traders list, and the search settings.">Advanced</summary>
@@ -647,6 +663,31 @@ async function renderFilters() {
     if (!b.dataset.armed) { b.dataset.armed = '1'; b.textContent = `Click again to unfollow ${FOLLOWS.size}`; b.classList.add('danger'); setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = 'Unfollow all'; b.classList.remove('danger'); } }, 4000); return; }
     await setFollow([...FOLLOWS], false);
     renderFilters();
+  };
+  const s3body = () => JSON.stringify({ keyId: $('#s3key').value, secret: $('#s3secret').value, days: Number($('#s3days').value) });
+  const s3msg = (t) => { S3LAST = t; $('#s3msg').innerHTML = t; };
+  $('#s3days').onchange = () => { $('#s3go').disabled = true; s3msg(''); };
+  $('#s3est').onclick = async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true;
+    s3msg('Listing files…');
+    try {
+      const r = await api('/api/s3/estimate', { method: 'POST', body: s3body() });
+      S3SAVED = S3SAVED || 'key';
+      const usd = (v) => `$${v > 0 && v < 0.01 ? '0.01' : v.toFixed(2)}`;
+      s3msg(`<b>${r.files}</b> files, <b>${r.gb.toFixed(1)} GB</b> (${r.days[0]} to ${r.days[r.days.length - 1]}). About <b>${usd(r.usd)}</b>, or <b>${usd(r.usdAfterFree)}</b> within AWS's free 100 GB a month.`);
+      $('#s3go').disabled = !r.files || !!STATUS?.running;
+    } catch (err) { s3msg(`<span class="neg">${esc(err.message)}</span>`); }
+    b.disabled = false;
+  };
+  $('#s3go').onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const r = await api('/api/s3/import', { method: 'POST', body: s3body() });
+      s3msg(r.started ? 'Started. Progress shows at the top.' : `<span class="neg">${esc(r.reason)}</span>`);
+    } catch (err) { s3msg(`<span class="neg">${esc(err.message)}</span>`); }
+    await refreshStatus();
+    paintSearch();
   };
   $('#reset').onclick = async () => { CONFIG = await api('/api/config/reset', { method: 'POST' }); renderFilters(); loadAll(); };
   bindSearch(el);
