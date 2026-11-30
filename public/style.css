@@ -240,3 +240,4 @@ details.fold details.fold > summary { font-size: 15px; }
 @keyframes flash { 0% { background: rgba(76, 242, 196, .18); border-color: rgba(76, 242, 196, .6); } 100% { background: transparent; } }
 .check { display: flex; gap: 8px; align-items: center; }
 .check .inp { width: 260px; flex: none; }
+.btn.danger { color: var(--short); border-color: rgba(255, 107, 139, .5); }

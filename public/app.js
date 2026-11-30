@@ -704,6 +704,10 @@ async function renderFilters() {
       </div>
       <div id="savemsg" class="muted" style="margin-top:14px;font-size:13px"></div>
     </div>
+    <div class="card plain" style="margin-top:16px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+      <span>Following <b id="nfollow">${FOLLOWS.size}</b> wallet${FOLLOWS.size === 1 ? '' : 's'}</span>
+      <button class="btn" id="unfall" ${FOLLOWS.size ? '' : 'disabled'} title="Stops following every wallet. Copy will be empty until you follow some again.">Unfollow all</button>
+    </div>
 
     <details class="fold" data-fold="adv" ${FOLDS.has('adv') ? 'open' : ''}><summary title="Every check behind the Traders list, the search settings, and the older all-asset radar.">Advanced</summary>
       <p><button class="btn sm" id="reset">Reset everything to defaults</button></p>
@@ -747,6 +751,13 @@ async function renderFilters() {
   el.querySelectorAll('input, select').forEach((i) => { if (!i.dataset.watch) i.addEventListener('change', save); });
   const slider = el.querySelector('[data-p="share"]');
   slider.addEventListener('input', () => { $('#shareout').textContent = `${slider.value}%`; });
+  // Two clicks, so a stray click can't wipe the list.
+  $('#unfall').onclick = async (e) => {
+    const b = e.currentTarget;
+    if (!b.dataset.armed) { b.dataset.armed = '1'; b.textContent = `Click again to unfollow ${FOLLOWS.size}`; b.classList.add('danger'); setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = 'Unfollow all'; b.classList.remove('danger'); } }, 4000); return; }
+    await setFollow([...FOLLOWS], false);
+    renderFilters();
+  };
   $('#reset').onclick = async () => { CONFIG = await api('/api/config/reset', { method: 'POST' }); renderFilters(); loadAll(); };
   bindSearch(el);
 }
