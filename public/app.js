@@ -310,6 +310,50 @@ function drawFollowed(c) {
     ], { sortKey: 'score', onClick: (w) => openWallet(w.address) });
 }
 
+
+// ---------- Live: followed wallets' fills pushed from the server the moment Hyperliquid reports them ----------
+let LIVE = { connected: false, fills: [], status: null };
+let ALERTS = (() => { try { return localStorage.getItem('hlr.alerts') === '1'; } catch { return false; } })();
+let liveTimer = null;
+const reloadCopy = () => { clearTimeout(liveTimer); liveTimer = setTimeout(() => renderSignals(), 250); };
+function beep() {
+  try {
+    const ctx = beep.ctx ||= new AudioContext();
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.value = 880; g.gain.setValueAtTime(0.15, ctx.currentTime); g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+    o.connect(g).connect(ctx.destination); o.start(); o.stop(ctx.currentTime + 0.25);
+  } catch { /* sound is optional */ }
+}
+const fillText = (f) => `${f.dir} ${f.coin.split(':').pop()} ${usd(f.notional)} @ ${f2(f.px, 4)}`;
+function paintLive() {
+  const dot = $('#livedot');
+  if (dot) { dot.className = `livedot ${LIVE.connected ? 'on' : ''}`; dot.title = LIVE.connected ? `Live: trades of ${LIVE.status?.streamed ?? 0} followed wallet(s) arrive the instant they fill${LIVE.status?.polled ? `; ${LIVE.status.polled} more checked every 4s (Hyperliquid streams at most 10 wallets)` : ''}` : 'Reconnecting to the live feed…'; }
+  const box = $('#livefills');
+  if (!box) return;
+  const rows = LIVE.fills.filter((f) => isStockCls(f.cls)).slice(0, 8);
+  box.innerHTML = rows.map((f) => `<div class="lf ${Date.now() - f.receivedAt < 4000 ? 'flash' : ''}" title="Arrived ${((f.receivedAt - f.time) / 1000).toFixed(1)}s after the fill">
+    <span class="mono muted">${new Date(f.time).toLocaleTimeString()}</span>${walletLink(f.address)}<b class="${f.side === 'B' ? 'pos' : 'neg'}">${esc(fillText(f))}</b>
+    <span class="muted">${((f.receivedAt - f.time) / 1000).toFixed(1)}s</span></div>`).join('');
+  bindWalletLinks(box);
+}
+function startLive() {
+  const es = new EventSource('/api/live/stream');
+  es.addEventListener('status', (e) => { LIVE.status = JSON.parse(e.data); LIVE.connected = LIVE.status.connected; paintLive(); });
+  es.addEventListener('fill', (e) => {
+    const f = JSON.parse(e.data);
+    LIVE.fills.unshift(f);
+    LIVE.fills.length = Math.min(LIVE.fills.length, 50);
+    paintLive();
+    if (ALERTS && isStockCls(f.cls)) {
+      beep();
+      try { if (Notification.permission === 'granted') new Notification(`${short(f.address)}: ${fillText(f)}`, { tag: f.address + f.coin, silent: true }); } catch { /* notifications are optional */ }
+    }
+    reloadCopy();
+  });
+  es.addEventListener('positions', reloadCopy);
+  es.onerror = () => { LIVE.connected = false; paintLive(); };
+}
+
 async function renderSignals(sig) {
   const el = $('#tab-signals');
   const raw = sig || await api('/api/signals');
@@ -326,7 +370,8 @@ async function renderSignals(sig) {
   const head = `${pageHead({ label: 'copy', title: copy ? 'Every <em>trade</em> they make' : 'Where they <em>agree</em>',
     lede: copy ? `Stock and ETF trades by the ${c.followed.length || ''} wallet${c.followed.length === 1 ? '' : 's'} you follow in the last ${c.freshHours}h, and what they hold right now.`
       : `Stocks that 2 or more of the wallets you follow hold on the same side right now.`,
-    actions: `${modeToggle}${refreshBtn}<span id="fmsg" class="muted" style="font-size:12px"></span>` })}`;
+    actions: `<span id="livedot" class="livedot"></span><button class="btn ${ALERTS ? 'on' : ''}" id="alerts" title="Beep and show a desktop notification on every new stock trade">${ALERTS ? 'Alerts on' : 'Alerts off'}</button>${modeToggle}${refreshBtn}<span id="fmsg" class="muted" style="font-size:12px"></span>` })}
+    <div id="livefills" class="livefills"></div>`;
   if (!c.followed.length) {
     const rank = await api('/api/stocks');
     const core = rank.finalists.filter((r) => r.tier === 'core');
@@ -388,6 +433,13 @@ async function renderSignals(sig) {
     renderSignals(raw);
   });
   bindWalletLinks(el);
+  paintLive();
+  $('#alerts')?.addEventListener('click', async () => {
+    ALERTS = !ALERTS;
+    try { localStorage.setItem('hlr.alerts', ALERTS ? '1' : '0'); } catch { /* per-browser convenience only */ }
+    if (ALERTS) { beep(); try { if (Notification.permission === 'default') await Notification.requestPermission(); } catch { /* optional */ } }
+    renderSignals(raw);
+  });
   $('#frefresh')?.addEventListener('click', async () => {
     $('#frefresh').disabled = true;
     try { await api('/api/follows/refresh', { method: 'POST', body: '{}' }); } catch (e) { alertMsg(e.message); }
@@ -814,6 +866,7 @@ async function loadAll() {
   await refreshStatus();
   await loadAll();
   renderFilters();
+  startLive();
   let wasRunning = false;
   let lastLoad = Date.now();
   setInterval(async () => {

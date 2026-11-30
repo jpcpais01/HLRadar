@@ -6,10 +6,12 @@ import { fileURLToPath } from 'node:url';
 import { Scanner } from './scanner.js';
 import { GATE_INFO, SCORE_WEIGHTS, DEFAULT_CONFIG } from './filters.js';
 import { CLASSES } from './assets.js';
+import { LiveStream } from './stream.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const PORT = Number(process.env.PORT || 8787);
 const scanner = new Scanner({ dataDir: process.env.HL_DATA_DIR || path.join(root, 'data') });
+const stream = new LiveStream(scanner);
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json' };
 
@@ -40,7 +42,7 @@ const routes = {
   'GET /api/status': () => ({
     progress: scanner.progress, running: scanner.running, followed: Object.keys(scanner.follows).length,
     universe: scanner.universe && { fetchedAt: scanner.universe.fetchedAt, totalRows: scanner.universe.totalRows, sizeQualified: scanner.universe.sizeQualified, prefiltered: scanner.universe.prefiltered, candidates: scanner.universe.candidates.length },
-    analysed: scanner.analyses.size, nTrials: scanner.nTrials(), liveUpdatedAt: scanner.live.updatedAt, api: scanner.hl.stats,
+    analysed: scanner.analyses.size, nTrials: scanner.nTrials(), liveUpdatedAt: scanner.live.updatedAt, api: scanner.hl.stats, stream: stream.status(),
   }),
   'GET /api/meta': () => ({ gates: GATE_INFO, weights: SCORE_WEIGHTS, classes: CLASSES, defaults: DEFAULT_CONFIG }),
   'GET /api/config': () => scanner.config,
@@ -101,7 +103,8 @@ const routes = {
     const b = await readBody(req);
     const list = b.addresses || (b.address ? [b.address] : []);
     const out = scanner.setFollow(list, b.follow !== false);
-    if (b.follow !== false && !scanner.running) scanner.refreshLive(list.map((a) => a.toLowerCase())).catch(() => {});
+    stream.sync();
+    if (b.follow !== false) scanner.refreshLive(list.map((a) => a.toLowerCase())).catch(() => {});
     return out;
   },
   'POST /api/follows/refresh': async (req) => scanner.refreshFollowed(await readBody(req)),
@@ -112,6 +115,7 @@ async function handle(req, res) {
   const url = new URL(req.url, 'http://x');
   const key = `${req.method} ${url.pathname}`;
   try {
+    if (key === 'GET /api/live/stream') return stream.attach(req, res);
     if (routes[key]) return send(res, 200, await routes[key](req));
     let m = url.pathname.match(/^\/api\/wallet\/(0x[0-9a-fA-F]{40})$/);
     if (m && req.method === 'GET') {
@@ -150,7 +154,9 @@ http.createServer(handle).listen(PORT, () => {
 
 // Keep finalists' positions fresh.
 const LIVE_MS = Number(process.env.HL_LIVE_MS || 120000);
-setInterval(() => { if (!scanner.running) scanner.refreshLive().catch((e) => console.error('live refresh:', e.message)); }, LIVE_MS);
+// While a search runs, only followed wallets are refreshed (they feed the Copy page); new fills arrive instantly via the stream.
+setInterval(() => { scanner.refreshLive(scanner.running ? Object.keys(scanner.follows) : null).catch((e) => console.error('live refresh:', e.message)); }, LIVE_MS);
+stream.start();
 if (scanner.analyses.size) scanner.refreshLive().catch(() => {});
 // First start with no data: find stock & ETF traders (the main goal); the all-asset scan is on the Finalists tab.
 if (process.env.HL_AUTOSCAN === '1' || (!scanner.analyses.size && process.env.HL_AUTOSCAN !== '0')) scanner.runStocksScan();
