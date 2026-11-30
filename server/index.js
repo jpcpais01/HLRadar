@@ -37,7 +37,7 @@ function summary(r) {
 
 const routes = {
   'GET /api/status': () => ({
-    progress: scanner.progress, running: scanner.running,
+    progress: scanner.progress, running: scanner.running, followed: Object.keys(scanner.follows).length,
     universe: scanner.universe && { fetchedAt: scanner.universe.fetchedAt, totalRows: scanner.universe.totalRows, sizeQualified: scanner.universe.sizeQualified, prefiltered: scanner.universe.prefiltered, candidates: scanner.universe.candidates.length },
     analysed: scanner.analyses.size, nTrials: scanner.nTrials(), liveUpdatedAt: scanner.live.updatedAt, api: scanner.hl.stats,
   }),
@@ -70,6 +70,17 @@ const routes = {
     return { started: true };
   },
   'POST /api/scan/stop': () => { scanner.stopRequested = true; return { stopping: true }; },
+  'GET /api/signals': () => scanner.signalsView(),
+  'GET /api/follows': () => scanner.followedList(),
+  // body: {address | addresses: [...], follow: true|false}
+  'POST /api/follows': async (req) => {
+    const b = await readBody(req);
+    const list = b.addresses || (b.address ? [b.address] : []);
+    const out = scanner.setFollow(list, b.follow !== false);
+    if (b.follow !== false && !scanner.running) scanner.refreshLive(list.map((a) => a.toLowerCase())).catch(() => {});
+    return out;
+  },
+  'POST /api/follows/refresh': async (req) => scanner.refreshFollowed(await readBody(req)),
   'POST /api/live/refresh': async () => { await scanner.refreshLive(); return { updatedAt: scanner.live.updatedAt }; },
 };
 

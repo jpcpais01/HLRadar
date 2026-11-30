@@ -4,7 +4,7 @@ import { buildTrades, closingEvents, exposureProfile, tpslAnalysis, flowAnalysis
 import * as S from '../server/stats.js';
 import { classify } from '../server/assets.js';
 import { DEFAULT_CONFIG, rankWallets, evaluateGates } from '../server/filters.js';
-import { consensus, tradeEvents, clusterAlerts } from '../server/consensus.js';
+import { consensus, tradeEvents, clusterAlerts, followedConsensus, tightestWindow } from '../server/consensus.js';
 import { markToMarket, mergeCandles, neededPriceRanges } from '../server/mtm.js';
 
 const H = 3600e3, D = 24 * H;
@@ -267,4 +267,46 @@ test('open loss far beyond anything ever closed fails "not hiding losses"', () =
   assert.ok(!gate({ ...a.metrics, openPnlPct: -0.207 })); // worst closed trade is under 1%: -20.7% open is a bag
   assert.ok(gate({ ...a.metrics, openPnlPct: -0.12, worstTradePct: -0.1 })); // a big swing trader can sit at -12%
   assert.ok(!gate({ ...a.metrics, openPnlPct: -0.3, worstTradePct: -0.1 }));
+});
+
+test('followed consensus: agreement, conflicts, entity dedupe and clustered entry times', () => {
+  const now = Date.now(), M = 60e3;
+  const wallets = [
+    { address: 'a', entity: 'A', score: 80, accountValue: 1e6 },
+    { address: 'a2', entity: 'A', score: 70, accountValue: 1e6 }, // same trader as a
+    { address: 'b', entity: 'b', score: 60, accountValue: 5e5 },
+    { address: 'c', entity: 'c', score: 50, accountValue: 5e5 },
+    { address: 'd', entity: 'd', score: 40, accountValue: 5e5 },
+  ];
+  const pos = (coin, side, sz, entryPx) => ({ coin, side, szi: side * sz, notional: sz * 100, entryPx, markPx: 100, uPnl: side * sz * (100 - entryPx) });
+  const positions = {
+    a: [pos('SOL', 1, 10, 98)], a2: [pos('SOL', 1, 10, 98)], b: [pos('SOL', 1, 20, 101), pos('ETH', -1, 1, 100)],
+    c: [pos('SOL', 1, 10, 99), pos('BTC', 1, 1, 100)], d: [pos('SOL', -1, 5, 100), pos('BTC', -1, 1, 100)],
+  };
+  const openTimes = { a: { SOL: now - 60 * M }, a2: { SOL: now - 50 * M }, b: { SOL: now - 52 * M }, c: { SOL: now - 10 * 60 * M }, d: { SOL: now - 5 * M } };
+  const market = { SOL: { mark: 102, prev: 100 } };
+  const r = followedConsensus(wallets, positions, openTimes, [], market, { clusterMinutes: 15, now });
+  assert.equal(r.nTraders, 4);
+  const sol = r.rows.find((x) => x.coin === 'SOL');
+  assert.equal(sol.status, 'contested');
+  assert.equal(sol.side, 1);
+  assert.equal(sol.agree, 3); // A (two wallets), b, c
+  assert.equal(sol.against, 1);
+  assert.equal(sol.long.wallets, 4);
+  assert.ok(Math.abs(sol.avgEntry - (98 * 10 + 98 * 10 + 101 * 20 + 99 * 10) / 50) < 1e-9);
+  assert.ok(Math.abs(sol.moveFromEntry - (102 / sol.avgEntry - 1)) < 1e-9);
+  assert.equal(sol.long.tight.n, 2); // A (first entry at -60m) and b (-52m); c came 9h earlier
+  assert.ok(sol.clustered);
+  assert.equal(r.rows[0].coin, 'SOL'); // signals sort before splits/singles
+  assert.equal(r.rows.find((x) => x.coin === 'BTC').status, 'split');
+  assert.equal(r.rows.find((x) => x.coin === 'ETH').status, 'single');
+
+  const f = (coin, dir, t, sz) => ({ coin, dir, time: t, px: '100', sz: String(sz), closedPnl: '0', side: 'B' });
+  const info = Object.fromEntries(wallets.map((w) => [w.address, w]));
+  const events = tradeEvents({ b: [f('SOL', 'Open Long', now - 52 * M, 20)], c: [f('SOL', 'Open Long', now - 45 * M, 10)], d: [f('ETH', 'Open Long', now - 45 * M, 10)] }, info, {});
+  const r2 = followedConsensus(wallets, positions, openTimes, events, market, { clusterMinutes: 15, now });
+  assert.equal(r2.clusters.length, 1);
+  assert.equal(r2.clusters[0].tight.n, 2);
+  assert.equal(r2.clusters[0].stillHolding, 2);
+  assert.deepEqual(tightestWindow([{ time: 0 }, { time: 20 * M }, { time: 30 * M }, { time: 100 * M }], 15 * M).n, 2);
 });
