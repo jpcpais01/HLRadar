@@ -61,6 +61,7 @@ const routes = {
   'GET /api/config': () => scanner.config,
   'POST /api/config': async (req) => scanner.saveConfig(await readBody(req)),
   'POST /api/config/reset': () => scanner.resetConfig(),
+  'POST /api/data/reset': () => scanner.resetData(),
   'GET /api/stocks': () => {
     const { rows, finalists, funnel } = scanner.stocksRanking();
     const u = scanner.stocksUniverse || {};
@@ -110,7 +111,7 @@ const routes = {
     return r;
   },
   'POST /api/s3/forget': () => { fs.rmSync(awsFile, { force: true }); return { saved: false }; },
-  'POST /api/scan/stop': () => { scanner.stopRequested = true; return { stopping: true }; },
+  'POST /api/scan/stop': () => scanner.stop(),
   'GET /api/signals': () => scanner.signalsView(),
   'GET /api/follows': () => scanner.followedList(),
   // body: {address | addresses: [...], follow: true|false}
