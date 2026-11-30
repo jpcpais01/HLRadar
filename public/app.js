@@ -38,8 +38,11 @@ let META = null;
 let STATUS = null;
 let CONFIG = null;
 const CLASS_COLORS = { index: '#4fd8ff', equity: '#8f7bff', commodity: '#ffb347', fx: '#a6e86a', major: '#ecebf3', largecap: '#b4b3c4', alt: '#7d8ea3', smallcap: '#4a4958', meme: '#ff5fae' };
-// Page header in the Oazy style: mono label, title, one-line lede, actions on the right.
-const pageHead = ({ label, title, lede = '', actions = '' }) => `<div class="page-head"><div><span class="label">// ${label}</span><h1>${title}</h1>${lede ? `<p class="lede">${lede}</p>` : ''}</div>${actions ? `<div class="actions">${actions}</div>` : ''}</div>`;
+// Explanations live in hover tooltips: a small "?" mark carrying the text.
+const strip = (h) => String(h ?? '').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&');
+const tip = (text) => `<span class="tip" title="${esc(strip(text))}">?</span>`;
+// Page header in the Oazy style: mono label, title with its explanation on hover, actions on the right.
+const pageHead = ({ label, title, lede = '', actions = '', back = false }) => `<div class="page-head"><div><span class="label">${back ? '<a href="#filters">← settings</a> · ' : '// '}${label}</span><h1>${title}${lede ? ` ${tip(lede)}` : ''}</h1></div>${actions ? `<div class="actions">${actions}</div>` : ''}</div>`;
 
 // ---------- generic sortable table ----------
 function table(el, rows, cols, { onClick, sortKey, desc = true, empty = 'Nothing here yet.' } = {}) {
@@ -113,23 +116,19 @@ async function refreshStatus() {
   const s = await api('/api/status');
   STATUS = s;
   const p = s.progress;
-  const scanning = s.running ? `<b>${esc(p.phase)}</b> ${p.done}/${p.total}` : `${esc(p.phase === 'idle' ? 'Idle' : p.phase)}`;
-  $('#status').innerHTML = `
-    <span>${scanning}</span>
-    <span><b>${s.analysed}</b> wallets</span>
-    <span>positions <b>${ago(s.liveUpdatedAt)}</b></span>
-    ${s.running ? `<button class="btn" id="stop">${s.progress.job === 'followed' ? 'Stop refresh' : 'Stop scan'}</button>` : '<button class="btn primary" id="scan" title="Finds stock & ETF traders: checks leaderboard wallets for money on the stock markets, watches live stock trades, then screens and deep-scans them">Run scan</button>'}
-    <button class="btn" id="live" title="Refresh positions of finalists and followed wallets">Refresh</button>`;
-  $('#scan')?.addEventListener('click', async () => { await api('/api/stocks/scan', { method: 'POST', body: '{}' }); refreshStatus(); });
+  const what = p.job === 'followed' ? 'Updating followed wallets' : p.job === 'stocks' ? 'Finding traders' : 'Scanning';
+  $('#status').innerHTML = s.running
+    ? `<span><b>${what}</b> · ${esc(p.phase)} ${p.done}/${p.total}</span><button class="btn" id="stop">Stop</button>`
+    : `<span>${s.liveUpdatedAt ? `Positions updated ${ago(s.liveUpdatedAt)}` : ''}</span>`;
   $('#stop')?.addEventListener('click', async () => { await api('/api/scan/stop', { method: 'POST' }); refreshStatus(); });
-  $('#live').onclick = async (e) => { e.target.disabled = true; e.target.textContent = 'Refreshing…'; await api('/api/live/refresh', { method: 'POST' }); loadAll(); refreshStatus(); };
+  paintSearch();
   return s;
 }
 
 // ---------- Following ----------
 let FOLLOWS = new Set();
 let FOLLOW_NAMES = {};
-const star = (addr) => `<button class="star ${FOLLOWS.has(addr) ? 'on' : ''}" data-follow="${addr}" title="${FOLLOWS.has(addr) ? 'Following. Click to unfollow' : 'Follow this wallet (its positions feed the Signals tab)'}">${FOLLOWS.has(addr) ? '★' : '☆'}</button>`;
+const star = (addr) => `<button class="star ${FOLLOWS.has(addr) ? 'on' : ''}" data-follow="${addr}" title="${FOLLOWS.has(addr) ? 'Following. Click to unfollow' : 'Follow this wallet (its trades show up in Copy)'}">${FOLLOWS.has(addr) ? '★' : '☆'}</button>`;
 function paintStars() {
   document.querySelectorAll('[data-follow]').forEach((b) => {
     const on = FOLLOWS.has(b.dataset.follow);
@@ -226,10 +225,10 @@ function signalCard(r, win) {
 }
 
 // ---------- Signals: consensus of followed wallets, or copy mode (every trade) ----------
-let SIG_MODE = (() => { try { return localStorage.getItem('hlr.sigMode') || 'consensus'; } catch { return 'consensus'; } })();
+let SIG_MODE = (() => { try { return localStorage.getItem('hlr.copyView') || 'copy'; } catch { return 'copy'; } })();
 let COPY_FILTER = { wallet: '', kind: '', minUsd: 0 };
 // Stocks & ETFs only: hides every crypto / commodity position and trade in both Signals modes.
-let SIG_STOCKS = (() => { try { return localStorage.getItem('hlr.sigStocks') !== '0'; } catch { return true; } })();
+const SIG_STOCKS = true;
 const isStockCls = (cls) => cls === 'index' || cls === 'equity';
 function stocksOnly(c) {
   if (!SIG_STOCKS) return c;
@@ -244,23 +243,26 @@ function renderCopy(el, c, head) {
   const allPos = Object.entries(c.positions).flatMap(([address, ps]) => ps.map((p) => ({ ...p, address, equity: c.followed.find((w) => w.address === address)?.accountValue })));
   const opens = ev.filter((e) => e.kind === 'open').length;
   el.innerHTML = `${head}
-    <div class="grid cols-4" style="margin-top:14px">
-      <div class="card kpi"><div class="v">${ev.length}</div><div class="l">trades in the last ${c.freshHours}h (${opens} opens/adds, ${ev.length - opens} closes)</div></div>
-      <div class="card kpi"><div class="v">${new Set(ev.map((e) => e.address)).size} / ${c.nWallets}</div><div class="l">followed wallets that traded</div></div>
-      <div class="card kpi"><div class="v">${allPos.length}</div><div class="l">open positions across followed wallets</div></div>
-      <div class="card kpi"><div class="v">${usd(allPos.reduce((s, p) => s + p.notional, 0))}</div><div class="l">total open notional</div></div>
+    <div class="stats">
+      <div title="${opens} opens or adds, ${ev.length - opens} closes"><b>${ev.length}</b><span>trades, last ${c.freshHours}h</span></div>
+      <div><b>${allPos.length}</b><span>open positions</span></div>
+      <div><b>${usd(allPos.reduce((s, p) => s + p.notional, 0))}</b><span>held in total</span></div>
     </div>
-    <h2>Trade feed</h2>
+    <h2>Open now</h2>
+    <div class="card" id="cpos"></div>
+    <h2>Trades</h2>
     <div class="filters">
       <select id="cwallet"><option value="">All followed wallets</option>${c.followed.map((w) => `<option value="${w.address}" ${COPY_FILTER.wallet === w.address ? 'selected' : ''}>${short(w.address)}${w.name ? ` ${esc(w.name)}` : ''}</option>`).join('')}</select>
       <select id="ckind"><option value="">Opens and closes</option><option value="open" ${COPY_FILTER.kind === 'open' ? 'selected' : ''}>Opens/adds only</option><option value="close" ${COPY_FILTER.kind === 'close' ? 'selected' : ''}>Closes only</option></select>
-      <label class="muted">min size $ <input id="cmin" type="number" step="1000" value="${COPY_FILTER.minUsd || ''}" placeholder="0" class="inp" style="width:110px"/></label>
+      <label class="muted" title="Hide trades smaller than this">min $ <input id="cmin" type="number" step="1000" value="${COPY_FILTER.minUsd || ''}" placeholder="0" class="inp" style="width:110px"/></label>
     </div>
-    <div class="card" id="cfeed"></div>
-    <h2>Open positions now</h2>
-    <div class="card" id="cpos"></div>`;
+    <div class="card" id="cfeed"></div><div id="cmore" style="margin-top:10px"></div>`;
+  let showAll = false;
   const draw = () => {
-    const rows = ev.filter((e) => (!COPY_FILTER.wallet || e.address === COPY_FILTER.wallet) && (!COPY_FILTER.kind || e.kind === COPY_FILTER.kind) && e.notional >= (COPY_FILTER.minUsd || 0));
+    const all = ev.filter((e) => (!COPY_FILTER.wallet || e.address === COPY_FILTER.wallet) && (!COPY_FILTER.kind || e.kind === COPY_FILTER.kind) && e.notional >= (COPY_FILTER.minUsd || 0));
+    const rows = showAll ? all : [...all].sort((a, b) => b.time - a.time).slice(0, 30);
+    $('#cmore').innerHTML = all.length > 30 ? `<button class="btn sm" id="cmorebtn">${showAll ? 'Show latest 30' : `Show all ${all.length}`}</button>` : '';
+    $('#cmorebtn')?.addEventListener('click', () => { showAll = !showAll; draw(); });
     table($('#cfeed'), rows, [
       { key: 'time', label: 'When', l: true, fmt: (e) => `${when(e.time)} <span class="muted">${ago(e.time)}</span>` },
       { key: 'address', label: 'Wallet', l: true, fmt: (e) => `${star(e.address)} ${walletLink(e.address)}` },
@@ -293,6 +295,21 @@ function renderCopy(el, c, head) {
   ], { sortKey: 'opened', empty: 'Followed wallets hold nothing right now.' });
 }
 
+
+// Wallets you follow, with an add-by-address box (bottom of the Copy page).
+const followedBlock = `<h2>Wallets you follow</h2><div style="display:flex;gap:8px;margin-bottom:10px"><input id="faddr" placeholder="0x… address to follow" class="inp"/><button class="btn" id="fadd">Follow</button></div><div id="flist" class="card"></div>`;
+function drawFollowed(c) {
+  table($('#flist'), c.followed, [
+      { key: 'address', label: 'Wallet', l: true, fmt: (w) => `${followBtn(w.address)} <span class="mono">${short(w.address)}</span> ${w.name ? `<span class="muted">${esc(w.name)}</span>` : ''}${w.entity !== w.address ? '<span class="chip" title="linked by funding to another scanned wallet">linked</span>' : ''}` },
+      { key: 'accountValue', label: 'Account', fmt: (w) => usd(w.accountValue) },
+      { key: 'totalPnl', label: 'Profit (all assets)', fmt: (w) => usd(w.totalPnl), cls: (w) => sgn(w.totalPnl) },
+      { key: 'winRate', label: 'Win', fmt: (w) => pct(w.winRate, 0) },
+      { key: 'medianHoldHours', label: 'Hold', fmt: (w) => hold(w.medianHoldHours) },
+      { key: 'nPositions', label: 'Open pos.', fmt: (w) => w.nPositions ?? '–' },
+      { key: 'liveAt', label: 'Updated', fmt: (w) => ago(w.liveAt) },
+    ], { sortKey: 'score', onClick: (w) => openWallet(w.address) });
+}
+
 async function renderSignals(sig) {
   const el = $('#tab-signals');
   const raw = sig || await api('/api/signals');
@@ -301,45 +318,41 @@ async function renderSignals(sig) {
   FOLLOW_NAMES = Object.fromEntries(c.followed.filter((w) => w.name).map((w) => [w.address, w.name]));
   const win = c.windowMinutes;
   const live = c.rows.filter((r) => r.status === 'consensus' || r.status === 'contested');
-  const stale = c.followed.filter((w) => !w.analysed || Date.now() - w.scannedAt > (CONFIG.signals.reanalyzeAfterHours ?? 1) * 3600e3).length;
-  const estMin = Math.max(1, Math.ceil((stale * 800) / (CONFIG.scan.weightPerMinute || 1000)));
   const busy = STATUS?.running;
-  const refreshBtn = `<button class="btn primary" id="frefresh" ${!c.followed.length || busy ? 'disabled' : ''} title="Re-runs the full analysis (fills, gates, skill score) for followed wallets scanned over ${CONFIG.signals.reanalyzeAfterHours ?? 1}h ago, then refreshes their positions. Uses the same rate limiter as the scan.">${busy && STATUS.progress.job === 'followed' ? `${esc(STATUS.progress.phase)} ${STATUS.progress.done}/${STATUS.progress.total}…` : `Re-analyse & refresh followed (${c.followed.length})`}</button>`;
+  const job = busy && STATUS.progress.job === 'followed';
+  const refreshBtn = `<button class="btn" id="frefresh" ${!c.followed.length || busy ? 'disabled' : ''} title="Re-downloads the history of the wallets you follow and refreshes their positions. Happens on its own every couple of minutes.">${job ? `Updating ${STATUS.progress.done}/${STATUS.progress.total}…` : 'Update now'}</button>`;
   const copy = SIG_MODE === 'copy';
-  const modeToggle = `<div class="seg" role="tablist"><button data-mode="consensus" class="${copy ? '' : 'active'}">Consensus</button><button data-mode="copy" class="${copy ? 'active' : ''}">Copy mode</button></div>
-    <label class="muted" title="Only single stocks, stock indices (Nasdaq-100, S&amp;P 500) and ETFs"><input type="checkbox" id="sigstocks" ${SIG_STOCKS ? 'checked' : ''}/> Stocks &amp; ETFs only</label>`;
-  const head = `<div class="sighead"><div><div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span class="label">// signals · followed wallets</span></div><div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-top:10px"><h2>${copy ? 'Every <em>trade</em>' : 'Where they <em>agree</em>'}</h2>${modeToggle}</div>
-      ${copy ? `<p class="sub" style="margin:10px 0 0">Every open, add, close and flip by the wallets you follow in the last ${c.freshHours}h, plus everything they hold now. The raw feed to copy from.</p>` : `<p class="sub" style="margin:10px 0 0">Assets 2+ independent followed traders hold on the same side right now. <b>Clustered</b> = they got in within ${win} min of each other.</p>`}</div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${refreshBtn}<span id="fmsg" class="muted" style="font-size:12px">${c.followed.length ? (stale ? `${stale} to re-analyse, about ${estMin} min at the HL rate limit` : 'all analysed recently; positions only') : ''}</span></div></div>`;
+  const modeToggle = `<div class="seg" role="tablist"><button data-mode="copy" class="${copy ? 'active' : ''}">All trades</button><button data-mode="consensus" class="${copy ? '' : 'active'}">Where they agree</button></div>`;
+  const head = `${pageHead({ label: 'copy', title: copy ? 'Every <em>trade</em> they make' : 'Where they <em>agree</em>',
+    lede: copy ? `Stock and ETF trades by the ${c.followed.length || ''} wallet${c.followed.length === 1 ? '' : 's'} you follow in the last ${c.freshHours}h, and what they hold right now.`
+      : `Stocks that 2 or more of the wallets you follow hold on the same side right now.`,
+    actions: `${modeToggle}${refreshBtn}<span id="fmsg" class="muted" style="font-size:12px"></span>` })}`;
   if (!c.followed.length) {
     const rank = await api('/api/stocks');
     const core = rank.finalists.filter((r) => r.tier === 'core');
-    el.innerHTML = `${head}<div class="card" style="margin-top:14px"><h3 style="margin-top:0">You're not following anyone yet</h3>
-      <p>Click the ☆ next to any wallet in <a href="#stocks">Traders</a>, <a href="#radar">All-asset radar</a> or <a href="#wallets">Wallets</a>, or the Follow button in a wallet's detail view. Their live positions and recent entries show up here.</p>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">${core.length ? `<button class="btn primary" id="followcore">Follow the top ${Math.min(10, core.length)} core stock finalist${core.length > 1 ? "s" : ""}</button>` : ''}
-      <input id="faddr" placeholder="or paste 0x… address" class="inp"/><button class="btn" id="fadd">Follow address</button></div></div>`;
+    el.innerHTML = `${head}<div class="card"><h3 style="margin-top:0">You're not following anyone yet</h3>
+      <p>Go to <a href="#stocks">Traders</a> and press Follow on the traders you want to copy. Their trades and positions show up here.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">${core.length ? `<button class="btn primary" id="followcore">Follow the top ${Math.min(10, core.length)} trader${core.length > 1 ? 's' : ''}</button>` : ''}
+      <input id="faddr" placeholder="or paste a 0x… address" class="inp"/><button class="btn" id="fadd">Follow</button></div></div>`;
     $('#followcore')?.addEventListener('click', () => setFollow(core.slice(0, 10).map((r) => r.address), true));
   } else if (copy) {
     renderCopy(el, c, head);
+    el.insertAdjacentHTML('beforeend', followedBlock);
+    drawFollowed(c);
   } else {
     el.innerHTML = `${head}
-      <div class="grid cols-4" style="margin-top:14px">
-        <div class="card kpi"><div class="v">${c.nWallets}</div><div class="l">followed wallets (${c.nTraders} independent traders)</div></div>
-        <div class="card kpi"><div class="v">${live.filter((r) => r.status === 'consensus').length}</div><div class="l">clean consensus (no one on the other side)</div></div>
-        <div class="card kpi"><div class="v">${live.filter((r) => r.status === 'contested').length}</div><div class="l">contested (followed traders on both sides)</div></div>
-        <div class="card kpi"><div class="v">${c.clusters.filter((x) => x.clustered).length}</div><div class="l">entries within ${win} min (last ${c.freshHours}h)</div></div>
+      <div class="stats">
+        <div><b>${live.filter((r) => r.status === 'consensus').length}</b><span>all on one side</span></div>
+        <div title="followed traders on both sides"><b>${live.filter((r) => r.status === 'contested').length}</b><span>split</span></div>
+        <div title="2+ followed traders got in within ${win} min of each other"><b>${c.clusters.filter((x) => x.clustered).length}</b><span>bought together</span></div>
       </div>
-      <h2>Consensus now</h2>
+      <h2>Held by 2 or more</h2>
       <div id="sigs" class="grid sigs">${live.length ? live.map((r) => signalCard(r, win)).join('') : '<div class="empty">No asset is held by 2+ followed traders on the same side right now.</div>'}</div>
-      <h2>Clustered entries (last ${c.freshHours}h)</h2>
-      <p class="sub">2+ followed traders opening the same asset in the same direction. Tight clusters (within ${win} min) come first.</p>
+      <h2>Bought together (last ${c.freshHours}h) ${tip(`2+ followed traders opening the same asset in the same direction. Tight clusters (within ${win} min) come first.`)}</h2>
       <div id="alerts" class="grid cols-2">${c.clusters.length ? c.clusters.map((a) => clusterCard(a, win)).join('') : '<div class="empty">No shared entries in the window.</div>'}</div>
-      <h2>Every followed position</h2>
-      <p class="sub">Including assets only one followed trader holds, and splits. Click a row for the holders.</p>
+      <h2>Every position ${tip('Including assets only one followed trader holds, and splits. Click a row for the holders.')}</h2>
       <div id="cons" class="card"></div><div id="holders"></div>
-      <h2>Followed wallets</h2>
-      <div style="display:flex;gap:8px;margin-bottom:10px"><input id="faddr" placeholder="0x… address to follow" class="inp"/><button class="btn" id="fadd">Follow address</button></div>
-      <div id="flist" class="card"></div>`;
+      ${followedBlock}`;
     table($('#cons'), c.rows, [
       { key: 'coin', label: 'Asset', l: true, fmt: (r) => `<b>${coinName(r.coin)}</b>`, sort: (r) => r.coin },
       { key: 'status', label: 'Status', l: true, fmt: (r) => ({ consensus: '<span class="chip long">consensus</span>', contested: '<span class="chip moderate">contested</span>', split: '<span class="chip short">split</span>', single: '<span class="chip">single</span>' }[r.status]), sort: (r) => -['consensus', 'contested', 'split', 'single'].indexOf(r.status) },
@@ -367,27 +380,11 @@ async function renderSignals(sig) {
       bindWalletLinks($('#holders'));
       $('#holders').scrollIntoView({ behavior: 'smooth' });
     } });
-    table($('#flist'), c.followed, [
-      { key: 'address', label: 'Wallet', l: true, fmt: (w) => `${star(w.address)} <span class="mono">${short(w.address)}</span> ${w.name ? `<span class="muted">${esc(w.name)}</span>` : ''}${w.entity !== w.address ? '<span class="chip" title="linked by funding to another scanned wallet">linked</span>' : ''}` },
-      { key: 'tier', label: 'Tier', fmt: (w) => (w.tier === 'core' ? '<span class="chip strong">core</span>' : w.tier === 'extended' ? '<span class="chip moderate">ext</span>' : w.analysed ? `<span class="chip short" title="${esc(w.failed.map((f) => META.gates[f]?.label || f).join(', '))}">fails ${w.failed.length}</span>` : '<span class="chip">not analysed</span>'), sort: (w) => (w.tier === 'core' ? 2 : w.tier ? 1 : 0) },
-      { key: 'score', label: 'Skill', fmt: (w) => (isNum(w.score) ? `<b>${f2(w.score, 0)}</b>` : '–') },
-      { key: 'accountValue', label: 'Equity', fmt: (w) => usd(w.accountValue) },
-      { key: 'totalPnl', label: 'Realized PnL', fmt: (w) => usd(w.totalPnl), cls: (w) => sgn(w.totalPnl) },
-      { key: 'winRate', label: 'Win', fmt: (w) => pct(w.winRate, 0) },
-      { key: 'medianHoldHours', label: 'Hold', fmt: (w) => hold(w.medianHoldHours) },
-      { key: 'nPositions', label: 'Open pos.', fmt: (w) => w.nPositions ?? '–' },
-      { key: 'scannedAt', label: 'Analysed', fmt: (w) => ago(w.scannedAt) },
-      { key: 'liveAt', label: 'Positions', fmt: (w) => ago(w.liveAt) },
-    ], { sortKey: 'score', onClick: (w) => openWallet(w.address) });
+    drawFollowed(c);
   }
   el.querySelectorAll('[data-mode]').forEach((b) => b.onclick = () => {
     SIG_MODE = b.dataset.mode;
-    try { localStorage.setItem('hlr.sigMode', SIG_MODE); } catch { /* per-browser convenience only */ }
-    renderSignals(raw);
-  });
-  $('#sigstocks')?.addEventListener('change', (e) => {
-    SIG_STOCKS = e.target.checked;
-    try { localStorage.setItem('hlr.sigStocks', SIG_STOCKS ? '1' : '0'); } catch { /* per-browser convenience only */ }
+    try { localStorage.setItem('hlr.copyView', SIG_MODE); } catch { /* per-browser convenience only */ }
     renderSignals(raw);
   });
   bindWalletLinks(el);
@@ -399,7 +396,7 @@ async function renderSignals(sig) {
   });
   $('#fadd')?.addEventListener('click', () => {
     const a = $('#faddr').value.trim();
-    if (!/^0x[0-9a-fA-F]{40}$/.test(a)) return alertMsg('Not a valid address');
+    if (!/^0x[0-9a-fA-F]{40}$/.test(a)) return alertMsg('That is not a valid address');
     setFollow([a.toLowerCase()], true);
   });
 }
@@ -432,7 +429,7 @@ async function renderFinalists(rank) {
   let lastLayer = null;
   const nearMiss = rank.rows.filter((r) => !r.tier && (r.failedExtended || r.failed).length === 1);
   el.innerHTML = `${pageHead({ label: 'all-asset radar', title: 'Every asset, <em>from the leaderboard</em>',
-      lede: `The original radar: the top ${CONFIG.universe.deepScanCount} leaderboard wallets by return and size, any asset (mostly crypto). For stocks, use Traders.`,
+      back: true, lede: `The original radar: the top ${CONFIG.universe.deepScanCount} leaderboard wallets by return and size, any asset (mostly crypto). For stocks, use Traders.`,
       actions: `<button class="btn" id="cryptoscan" ${STATUS?.running ? 'disabled' : ''}>Run all-asset scan</button>` })}
     <div class="grid cols-2">
       <div class="card funnel"><h3 style="margin-top:0">Filter funnel</h3>${rank.funnel.map((f) => {
@@ -451,7 +448,7 @@ async function renderFinalists(rank) {
       </div>
     </div>
     <h2>Finalists</h2><div class="card" id="fin"></div>
-    <h2>Near misses</h2><p class="sub">Failed exactly one gate. Worth a manual look, or a sign a threshold is too strict.</p><div class="card" id="near"></div>`;
+    <h2>Near misses ${tip('Failed exactly one gate. Worth a manual look, or a sign a threshold is too strict.')}</h2><div class="card" id="near"></div>`;
   $('#cryptoscan')?.addEventListener('click', async () => { await api('/api/scan/start', { method: 'POST', body: '{}' }); refreshStatus(); });
   table($('#fin'), rank.finalists, walletCols(false), { sortKey: 'score', onClick: (r) => openWallet(r.address), empty: 'No finalists yet. Run a scan, or loosen a gate in the Filters tab.' });
   table($('#near'), nearMiss, walletCols(true), { sortKey: 'score', onClick: (r) => openWallet(r.address) });
@@ -459,7 +456,7 @@ async function renderFinalists(rank) {
 
 async function renderWallets(rank) {
   const el = $('#tab-wallets');
-  el.innerHTML = `${pageHead({ label: 'wallets', title: 'Every scanned <em>wallet</em>', lede: 'All deep-scanned wallets and the gates they failed. Paste any address to analyse it.' })}
+  el.innerHTML = `${pageHead({ label: 'wallets', title: 'Every scanned <em>wallet</em>', back: true, lede: 'All deep-scanned wallets and the gates they failed. Paste any address to analyse it.' })}
     <div style="display:flex;gap:8px;margin-bottom:12px"><input id="addr" placeholder="0x… wallet address" style="flex:1;max-width:460px;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font:inherit"/><button class="btn primary" id="add">Analyse wallet</button><span id="addmsg" class="muted"></span></div>
     <div class="card" id="all"></div>`;
   table($('#all'), rank.rows, walletCols(true), { sortKey: 'score', onClick: (r) => openWallet(r.address) });
@@ -472,81 +469,92 @@ async function renderWallets(rank) {
   };
 }
 
-// ---------- Stocks & ETFs ----------
-const stockCols = (withFailed) => [
-  { key: 'rank', label: '#', fmt: (r, i) => i + 1, sort: (r) => -r.score },
-  walletCols(false)[1],
-  { key: 'score', label: 'Skill', fmt: (r) => `<b>${f2(r.score, 0)}</b>` },
-  { key: 'accountValue', label: 'Equity', fmt: (r) => usd(r.accountValue) },
-  { key: 'stShare', label: 'Stocks %', fmt: (r) => pct(r.stocks?.share, 0), sort: (r) => r.stocks?.share, tip: 'share of trading volume in stocks, stock indices and ETFs' },
-  { key: 'stPnl', label: 'Stocks PnL', fmt: (r) => usd(r.stocks?.pnl), cls: (r) => sgn(r.stocks?.pnl), sort: (r) => r.stocks?.pnl },
-  { key: 'stTrades', label: 'Stock trades', fmt: (r) => r.stocks?.nTrades ?? '–', sort: (r) => r.stocks?.nTrades },
-  { key: 'stWin', label: 'Win', fmt: (r) => pct(r.stocks?.winRate, 0), sort: (r) => r.stocks?.winRate },
-  { key: 'stPf', label: 'PF', fmt: (r) => f2(r.stocks?.profitFactor), sort: (r) => r.stocks?.profitFactor },
-  { key: 'stHold', label: 'Hold', fmt: (r) => hold(r.stocks?.medianHoldHours ?? r.medianHoldHours), sort: (r) => r.stocks?.medianHoldHours ?? r.medianHoldHours, tip: 'median holding time of stock/ETF trades' },
-  { key: 'totalPnl', label: 'Total PnL', fmt: (r) => usd(r.totalPnl), cls: (r) => sgn(r.totalPnl) },
-  { key: 'dsr', label: 'DSR', fmt: (r) => f2(Math.max(r.dsr, r.tradeDsr)), sort: (r) => Math.max(r.dsr, r.tradeDsr) },
-  { key: 'maxDrawdown', label: 'Max DD', fmt: (r) => pct(r.maxDrawdown, 0) },
-  { key: 'medianLeverage', label: 'Lev', fmt: (r) => `${f2(r.medianLeverage, 1)}x` },
-  { key: 'stCoins', label: 'Top stocks', l: true, cls: () => 'wrap', fmt: (r) => (r.stocks?.topCoins || []).slice(0, 3).map((c) => `<span class="chip">${coinName(c.coin)} ${pct(c.share, 0)}</span>`).join(''), sort: (r) => r.stocks?.topCoins?.[0]?.coin },
-  ...(withFailed ? [walletCols(true).at(-1)] : []),
+// ---------- Traders (stocks & ETFs) ----------
+// Remember which fold-out boxes are open, so the periodic refresh doesn't snap them shut.
+const FOLDS = new Set();
+document.addEventListener('toggle', (e) => { const f = e.target.dataset?.fold; if (f) (e.target.open ? FOLDS.add(f) : FOLDS.delete(f)); }, true);
+const followBtn = (a) => `<button class="btn follow sm ${FOLLOWS.has(a) ? 'on' : ''}" data-follow="${a}">${FOLLOWS.has(a) ? '★ Following' : '☆ Follow'}</button>`;
+const traderCols = (withFailed) => [
+  { key: 'follow', label: '', fmt: (r) => followBtn(r.address), sort: (r) => +FOLLOWS.has(r.address) },
+  { key: 'address', label: 'Wallet', l: true, fmt: (r) => `<span class="mono">${short(r.address)}</span>${r.name ? ` <span class="muted">${esc(r.name)}</span>` : ''}` },
+  { key: 'stPnl', label: 'Stock profit', fmt: (r) => usd(r.stocks?.pnl), cls: (r) => sgn(r.stocks?.pnl), sort: (r) => r.stocks?.pnl },
+  { key: 'stShare', label: 'In stocks', fmt: (r) => pct(r.stocks?.share, 0), sort: (r) => r.stocks?.share, tip: 'share of their trading volume in stocks, indices and ETFs' },
+  { key: 'stWin', label: 'Win rate', fmt: (r) => pct(r.stocks?.winRate, 0), sort: (r) => r.stocks?.winRate },
+  { key: 'stHold', label: 'Typical hold', fmt: (r) => hold(r.stocks?.medianHoldHours ?? r.medianHoldHours), sort: (r) => r.stocks?.medianHoldHours ?? r.medianHoldHours },
+  { key: 'stTrades', label: 'Trades', fmt: (r) => r.stocks?.nTrades ?? '–', sort: (r) => r.stocks?.nTrades },
+  { key: 'maxDrawdown', label: 'Worst dip', fmt: (r) => pct(r.maxDrawdown, 0), tip: 'largest peak-to-trough drop of their account' },
+  { key: 'accountValue', label: 'Account', fmt: (r) => usd(r.accountValue) },
+  { key: 'stCoins', label: 'Trades mostly', l: true, cls: () => 'wrap', fmt: (r) => (r.stocks?.topCoins || []).slice(0, 3).map((c) => `<span class="chip">${coinName(c.coin)}</span>`).join(''), sort: (r) => r.stocks?.topCoins?.[0]?.coin },
+  ...(withFailed ? [{ key: 'failed', label: 'Missed', l: true, cls: () => 'wrap', fmt: (r) => r.failed.map((f) => `<span class="chip short" title="${esc(META.gates[f]?.why || '')}">${esc(META.gates[f]?.short || f)}</span>`).join(''), sort: (r) => -r.failed.length }] : []),
 ];
+
+// The search controls, shown on Traders and on Settings. refreshStatus() swaps them when the scan state changes.
+function searchInner(id) {
+  const busy = STATUS?.running;
+  const job = busy && STATUS.progress.job === 'stocks';
+  if (job) return `<span class="muted">${STATUS.progress.watch ? 'Searching until stopped · ' : 'Searching · '}${esc(STATUS.progress.phase)} ${STATUS.progress.done}/${STATUS.progress.total}</span><button class="btn" data-stop>Stop</button>`;
+  return `<label class="muted" title="Keeps watching live stock trades and checking new wallets until you press Stop. Good to leave on overnight."><input type="checkbox" data-watch="${id}"/> keep searching</label>
+    <button class="btn primary" data-find="${id}" ${busy ? 'disabled' : ''}>Find traders</button><span class="muted" data-smsg="${id}" style="font-size:12px"></span>`;
+}
+const searchControls = (id) => `<div class="search" data-search="${id}">${searchInner(id)}</div>`;
+function paintSearch() {
+  document.querySelectorAll('[data-search]').forEach((c) => {
+    const html = searchInner(c.dataset.search);
+    if (c.dataset.last === undefined) { c.dataset.last = html; return; } // first check after render: already current
+    if (c.dataset.last === html) return;
+    c.innerHTML = html;
+    c.dataset.last = html;
+    bindSearch(c);
+  });
+}
+function bindSearch(el) {
+  el.querySelectorAll('[data-find]').forEach((b) => b.onclick = async () => {
+    const id = b.dataset.find;
+    b.disabled = true;
+    try {
+      const r = await api('/api/stocks/scan', { method: 'POST', body: JSON.stringify({ watch: !!el.querySelector(`[data-watch="${id}"]`)?.checked }) });
+      if (!r.started) el.querySelector(`[data-smsg="${id}"]`).textContent = r.reason;
+    } catch (e) { el.querySelector(`[data-smsg="${id}"]`).textContent = e.message; }
+    await refreshStatus();
+    renderStocks();
+    if (activeTab === 'filters') renderFilters();
+  });
+  el.querySelectorAll('[data-stop]').forEach((b) => b.onclick = async () => { b.disabled = true; await api('/api/scan/stop', { method: 'POST' }); await refreshStatus(); renderStocks(); });
+}
 
 async function renderStocks(st) {
   const el = $('#tab-stocks');
   const s = st || await api('/api/stocks');
   const u = s.universe;
-  const busy = STATUS?.running;
-  const job = busy && STATUS.progress.job === 'stocks';
   const max = Math.max(...s.funnel.map((f) => f.remaining), 1);
   let lastLayer = null;
-  const core = s.finalists.filter((r) => r.tier === 'core');
-  // Near misses: stock-heavy wallets failing at most 2 checks (the rest is noise for copying).
-  const others = s.rows.filter((r) => !r.tier && (r.stocks?.share ?? 0) >= 0.4 && r.failed.length <= 2);
-  const g = CONFIG.gates.stocks;
+  const sg = CONFIG.stocksGates;
   const stillIn = (id) => s.funnel.find((f) => f.id === id)?.remaining ?? 0;
-  el.innerHTML = `${pageHead({ label: 'stocks · indices · etfs', title: 'Traders worth <em>copying</em>',
-      lede: `Wallets that mostly trade stocks, the Nasdaq-100, S&amp;P 500 and ETFs on Hyperliquid, held ${hold(g.minHoldHours)} to ${hold(g.maxHoldHours)}, and pass every skill-vs-luck check. Star one to follow it in Signals.`,
-      actions: `<label class="muted">sample <input id="smin" type="number" min="1" max="240" value="${CONFIG.stocksScan.sampleMinutes}" class="inp" style="width:64px"/> min</label>
-        ${job ? `<button class="btn" disabled>${esc(STATUS.progress.phase)} ${STATUS.progress.done}/${STATUS.progress.total}</button>` : `
-        <button class="btn" id="swatch" ${busy ? 'disabled' : ''} title="Repeats rounds of: watch live stock trades for the minutes set, then screen and deep-scan every new wallet. Runs until you press Stop. Leave it on for hours (e.g. overnight) to catch traders who only trade now and then.">Keep watching</button>
-        <button class="btn primary" id="sscan" ${busy ? 'disabled' : ''} title="One round: checks leaderboard wallets for money on the stock markets, watches live stock trades, then screens and deep-scans every wallet found">Find stock traders</button>`}
-        <span id="smsg" class="muted" style="font-size:12px"></span>` })}
-    <div class="grid cols-4">
-      <div class="card kpi"><div class="v">${core.length}<span class="muted" style="font-size:16px"> + ${s.finalists.length - core.length}</span></div><div class="l">finalists · core + extended</div></div>
-      <div class="card kpi"><div class="v">${u.pool.toLocaleString()}</div><div class="l">stock traders found · ${(u.fromLeaderboard || 0).toLocaleString()} via leaderboard</div></div>
-      <div class="card kpi"><div class="v">${stillIn('deep').toLocaleString()}</div><div class="l">deep-scanned · ${u.screenedOut.toLocaleString()} dropped early</div></div>
-      <div class="card kpi"><div class="v">${u.markets.length}</div><div class="l">stock &amp; etf markets live${u.fetchedAt ? ` · updated ${ago(u.fetchedAt)}` : ''}</div></div>
-    </div>
-    <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-top:36px">
-      <h2 style="margin:0">Finalists</h2>
-      ${core.length ? `<button class="btn" id="sfollow">Follow top ${Math.min(10, core.length)} core</button>` : ''}
-    </div>
-    <p class="sub" style="margin-top:6px">Click a row for the full profile. Hold, win rate and PF are for their stock trades only.</p>
+  // One list: core first, then extended, each by skill score.
+  const list = [...s.finalists].sort((a, b) => (a.tier === b.tier ? b.score - a.score : a.tier === 'core' ? -1 : 1));
+  const others = s.rows.filter((r) => !r.tier && (r.stocks?.share ?? 0) >= Math.max(0.4, sg.stocks.minShare - 0.2) && r.failed.length <= 2);
+  el.innerHTML = `${pageHead({ label: 'traders', title: 'Stock traders <em>to copy</em>',
+      lede: `Hyperliquid wallets that put at least ${pct(sg.stocks.minShare, 0)} of their trading into stocks, indices and ETFs, hold ${hold(sg.style.minMedianHoldHours)} to ${hold(sg.style.maxMedianHoldHours)}, and pass every skill check. Follow the ones you like; their trades show up in Copy.`,
+      actions: searchControls('t') })}
     <div class="card" id="sfin"></div>
-    <h2>Near misses</h2><p class="sub">Trade 40%+ stocks and fail only 1 or 2 checks. Hover a chip to see which. Every scanned wallet is under Wallets.</p><div class="card" id="soth"></div>
-    <div class="grid cols-2" style="margin-top:40px">
-      <div class="card funnel"><h3 style="margin-top:0">Filter funnel</h3>${s.funnel.map((f) => {
+    <details class="fold" data-fold="near" ${FOLDS.has('near') ? 'open' : ''}><summary title="Trade mostly stocks but miss 1 or 2 checks. Hover a red chip to see why.">Almost made it <span class="muted">(${others.length})</span></summary><div class="card" id="soth"></div></details>
+    <details class="fold" data-fold="how" ${FOLDS.has('how') ? 'open' : ''}><summary title="Traders are found two ways: leaderboard wallets with money on the stock markets, and wallets seen trading stocks live. Each one is then checked on its full history.">How these were picked</summary>
+      <div class="stats">
+        <div><b>${u.pool.toLocaleString()}</b><span>stock traders found</span></div>
+        <div><b>${stillIn('deep').toLocaleString()}</b><span>checked in depth</span></div>
+        <div><b>${list.length}</b><span>passed</span></div>
+        <div><b>${u.markets.length}</b><span>stock &amp; ETF markets${u.fetchedAt ? `, updated ${ago(u.fetchedAt)}` : ''}</span></div>
+      </div>
+      <div class="card funnel">${s.funnel.map((f) => {
         const head = f.layer !== lastLayer ? `<div class="layer">${esc(f.layer)}</div>` : '';
         lastLayer = f.layer;
         return `${head}<div class="row"><span>${esc(f.label)}</span><div class="fb" style="width:${Math.max(0.4, (Math.log10(1 + f.remaining) / Math.log10(1 + max)) * 100)}%"></div><span class="mono" style="text-align:right">${f.remaining.toLocaleString()}</span></div>`;
-      }).join('')}
-        <p class="muted" style="font-size:12px;margin:14px 0 0">Luck test counts the ${compact(s.nTrials)} stock traders compared. Size bar: ${usd(g.minVolume)} volume, ${usd(g.minMedianTradeNotional)} median trade.</p></div>
-      <div class="card"><h3 style="margin-top:0">Busiest markets · 24h volume</h3>
-        <div style="display:flex;flex-wrap:wrap;gap:6px 0">${u.markets.slice(0, 32).map((m) => `<span class="chip">${coinName(m.coin)} ${usd(m.vlm)}</span>`).join('') || '<span class="muted">Run "Find stock traders" to list them.</span>'}</div></div>
-    </div>`;
-  table($('#sfin'), s.finalists, stockCols(false), { sortKey: 'score', onClick: (r) => openWallet(r.address), empty: 'No stock finalists yet. Click "Find stock traders" (a 20 min sample plus screening takes 1-2h at the HL rate limit).' });
-  table($('#soth'), others, stockCols(true), { sortKey: 'score', onClick: (r) => openWallet(r.address) });
-  const start = async (watch) => {
-    el.querySelectorAll('#sscan, #swatch').forEach((b) => { b.disabled = true; });
-    try { const r = await api('/api/stocks/scan', { method: 'POST', body: JSON.stringify({ watch, sampleMinutes: Number($('#smin').value) || CONFIG.stocksScan.sampleMinutes }) }); if (!r.started) $('#smsg').textContent = r.reason; }
-    catch (e) { $('#smsg').textContent = e.message; }
-    await refreshStatus();
-    renderStocks();
-  };
-  $('#sscan')?.addEventListener('click', () => start(false));
-  $('#swatch')?.addEventListener('click', () => start(true));
-  $('#sfollow')?.addEventListener('click', () => setFollow(core.slice(0, 10).map((r) => r.address), true));
+      }).join('')}</div>
+    </details>`;
+  table($('#sfin'), list, traderCols(false), { sortKey: 'stPnl', onClick: (r) => openWallet(r.address),
+    empty: 'No traders pass yet. Press "Find traders" (takes 1 to 2 hours), or loosen the checks in Settings.' });
+  table($('#soth'), others, traderCols(true), { sortKey: 'stPnl', onClick: (r) => openWallet(r.address) });
+  bindSearch(el);
 }
 
 // ---------- Trade feed ----------
@@ -573,51 +581,94 @@ async function renderFeed() {
   draw();
 }
 
-// ---------- Filters / methodology ----------
+// ---------- Settings ----------
+// The handful of Traders checks people actually change. Each maps to one value in config.stocksGates or stocksScan;
+// `to`/`from` convert between the plain unit shown and the stored value.
+const PLAIN = [
+  { id: 'share', g: 'stocks', k: 'minShare', label: 'Minimum share of trading in stocks & ETFs', slider: true, to: (v) => v / 100, from: (v) => Math.round(v * 100),
+    hint: 'Share of the wallet\'s trading volume in single stocks, stock indices (Nasdaq-100, S&P 500) and ETFs. Coins, gold, oil and FX don\'t count.' },
+  { id: 'minHold', g: 'style', k: 'minMedianHoldHours', label: 'Shortest typical hold (minutes)', to: (v) => v / 60, from: (v) => Math.round(v * 60), hint: 'Skips scalpers you can\'t follow by hand.' },
+  { id: 'maxHold', g: 'style', k: 'maxMedianHoldHours', label: 'Longest typical hold (days)', to: (v) => v * 24, from: (v) => +(v / 24).toFixed(1), hint: 'Skips long-term holders.' },
+  { id: 'trades', g: 'stocks', k: 'minTrades', label: 'Minimum stock trades', hint: 'Fewer trades than this is too little to judge.' },
+  { id: 'days', g: 'longevity', k: 'minDays', label: 'Minimum track record (days)' },
+  { id: 'dd', g: 'drawdown', k: 'maxDrawdown', label: 'Largest account drop allowed (%)', to: (v) => v / 100, from: (v) => Math.round(v * 100) },
+  { id: 'lev', g: 'leverage', k: 'maxP90Leverage', label: 'Highest leverage allowed (x)' },
+  { id: 'equity', s: 'stocksScan', k: 'minAccountValue', label: 'Smallest account to look at ($)' },
+];
+const LUCK = [['Strict', 0.5], ['Normal', 0.3], ['Loose', 0.15]];
+
 async function renderFilters() {
   const el = $('#tab-filters');
+  const sg = CONFIG.stocksGates;
   const g = CONFIG.gates;
+  const plainKeys = new Set(PLAIN.filter((p) => p.g).map((p) => `${p.g}.${p.k}`).concat('luck.minDeflatedSharpe'));
+  const val = (p) => { const v = p.g ? sg[p.g][p.k] : CONFIG[p.s][p.k]; return p.from ? p.from(v) : v; };
+  const luck = sg.luck.minDeflatedSharpe;
   const layers = {};
   for (const [id, info] of Object.entries(META.gates)) (layers[info.layer] ||= []).push([id, info]);
-  const labels = { minTrades: 'min trades', minActiveDays: 'min active days', minDays: 'min days', maxDaysSinceLastTrade: 'max days since last trade', minMedianHoldHours: 'min median hold (h)', maxMedianHoldHours: 'max median hold (h)', maxTradesPerDay: 'max trades/day', minVolume: 'min volume $', minMedianTradeNotional: 'min median trade $', maxMemeShare: 'max meme share (0-1)', minStopCoverage: 'min stop coverage (0-1)', minSaneStopShare: 'min sane-stop share (0-1)', minEvaluatedTrades: 'min trades with order history', worstTradeFloor: 'worst trade floor (-0.15 = -15%)', p5TradeFloor: 'worst-5% trade floor', requirePositiveExTop1Pct: 'profitable without top 1% trades', requireBothHalvesPositive: 'both halves profitable', maxFillsPerDay: 'max fills/day', minCounterpartyValue: 'min counterparty value $', minDeflatedSharpe: 'min deflated Sharpe (0-1)', minPsr: 'min PSR vs 0 (0-1)', minPositiveMonthShare: 'min positive months (0-1)', minPositiveWeekShare: 'min positive weeks (0-1)', maxDrawdown: 'max drawdown (0-1)', maxTopTradeShare: 'max best-trade share (0-1)', minProfitFactor: 'min profit factor', maxP90Leverage: 'max p90 leverage', maxCurrentLeverage: 'max current leverage', maxLiquidations: 'max liquidations', minOpenPnlPct: 'min open PnL (-0.25 = -25%)', softOpenPnlPct: 'open loss checked vs history below (-0.1 = -10%)', maxOpenVsWorstTrade: 'max open loss vs worst closed trade (x)', minWorstOpenLoss: 'worst open loss ever (-0.25 = -25%)', maxMtmDrawdown: 'max drawdown incl. open PnL (0-1)', minWorstMae: 'worst trade underwater (-0.25 = -25%)', maxRescuedBags: 'max losers ridden back to even', deepLossPct: 'deep loser threshold (0.1 = 10% of equity)', maxLoserHoldRatio: 'max loser/winner hold ratio', minPriceCoverage: 'min price coverage to judge (0-1)', minShare: 'min stocks share of volume (0-1)', requireProfit: 'stocks book must be profitable', minHoldHours: 'min median stock hold (h)', maxHoldHours: 'max median stock hold (h)', sampleMinutes: 'minutes of live trades per round', minMarketVolume: 'min market daily volume $', maxCandidates: 'max wallets screened per round', minAccountValue: 'min equity $', minAllTimePnl: 'min all-time PnL $', maxMonthlyTurnover: 'max monthly turnover (x equity)', maxAgeHours: 're-check wallets after (h)' };
-  el.innerHTML = `${pageHead({ label: 'settings', title: 'Filters &amp; <em>settings</em>', lede: 'Gates re-rank instantly from cached data. Scan settings apply on the next scan.', actions: '<span id="savemsg" class="muted"></span><button class="btn" id="reset">Reset to defaults</button><button class="btn primary" id="save">Save &amp; re-rank</button>' })}
-    <div class="cfg" id="cfg">${Object.entries(layers).map(([layer, gates]) => `<div class="card"><h3 style="margin-top:0">${esc(layer)}</h3>${gates.map(([id, info]) => `
-      <div style="margin-bottom:10px"><div class="gh"><span>${esc(info.label)}</span><input type="checkbox" data-g="${id}" data-k="enabled" ${g[id].enabled ? 'checked' : ''}/></div>
-      <div class="muted" style="font-size:12px;margin:2px 0 4px">${esc(info.why)}</div>
-      ${Object.entries(g[id]).filter(([k]) => k !== 'enabled').map(([k, v]) => `<label>${esc(labels[k] || k)} ${typeof v === 'boolean' ? `<input type="checkbox" data-g="${id}" data-k="${k}" ${v ? 'checked' : ''}/>` : `<input type="number" step="any" data-g="${id}" data-k="${k}" value="${v}"/>`}</label>`).join('')}</div>`).join('')}</div>`).join('')}
-      <div class="card"><h3 style="margin-top:0">Stock trader search</h3>
-        ${Object.entries(CONFIG.stocksScan).map(([k, v]) => `<label>${esc(labels[k] || k)} <input type="number" step="any" data-s="stocksScan" data-k="${k}" value="${v}"/></label>`).join('')}
+  const labels = { minTrades: 'min trades', minActiveDays: 'min active days', minDays: 'min days', maxDaysSinceLastTrade: 'max days since last trade', minMedianHoldHours: 'min median hold (h)', maxMedianHoldHours: 'max median hold (h)', maxTradesPerDay: 'max trades/day', minVolume: 'min volume $', minMedianTradeNotional: 'min median trade $', maxMemeShare: 'max meme share (0-1)', minStopCoverage: 'min stop coverage (0-1)', minSaneStopShare: 'min sane-stop share (0-1)', minEvaluatedTrades: 'min trades with order history', worstTradeFloor: 'worst trade floor (-0.15 = -15%)', p5TradeFloor: 'worst-5% trade floor', requirePositiveExTop1Pct: 'profitable without top 1% trades', requireBothHalvesPositive: 'both halves profitable', maxFillsPerDay: 'max fills/day', minCounterpartyValue: 'min counterparty value $', minDeflatedSharpe: 'min deflated Sharpe (0-1)', minPsr: 'min PSR vs 0 (0-1)', minPositiveMonthShare: 'min positive months (0-1)', minPositiveWeekShare: 'min positive weeks (0-1)', maxDrawdown: 'max drawdown (0-1)', maxTopTradeShare: 'max best-trade share (0-1)', minProfitFactor: 'min profit factor', maxP90Leverage: 'max p90 leverage', maxCurrentLeverage: 'max current leverage', maxLiquidations: 'max liquidations', minOpenPnlPct: 'min open PnL (-0.25 = -25%)', softOpenPnlPct: 'open loss checked vs history below (-0.1 = -10%)', maxOpenVsWorstTrade: 'max open loss vs worst closed trade (x)', minWorstOpenLoss: 'worst open loss ever (-0.25 = -25%)', maxMtmDrawdown: 'max drawdown incl. open PnL (0-1)', minWorstMae: 'worst trade underwater (-0.25 = -25%)', maxRescuedBags: 'max losers ridden back to even', deepLossPct: 'deep loser threshold (0.1 = 10% of equity)', maxLoserHoldRatio: 'max loser/winner hold ratio', minPriceCoverage: 'min price coverage to judge (0-1)', minShare: 'min stocks share of volume (0-1)', requireProfit: 'stocks book must be profitable', sampleMinutes: 'minutes of live trades per round', minMarketVolume: 'min market daily volume $', maxCandidates: 'max wallets screened per round', minAccountValue: 'min equity $', minAllTimePnl: 'min all-time PnL $', maxMonthlyTurnover: 'max monthly turnover (x equity)', maxAgeHours: 're-check wallets after (h)' };
+  // One card per gate group; `attr` says which gate set the inputs belong to, `skip` hides keys shown above.
+  const gateCards = (gs, attr, skip = new Set()) => Object.entries(layers).map(([layer, list]) => `<div class="card"><h3 style="margin-top:0">${esc(layer)}</h3>${list.filter(([id]) => gs[id]).map(([id, info]) => `
+      <div style="margin-bottom:10px"><div class="gh"><span title="${esc(info.why)}">${esc(info.label)}</span><input type="checkbox" ${attr}="${id}" data-k="enabled" ${gs[id].enabled ? 'checked' : ''}/></div>
+      ${Object.entries(gs[id]).filter(([k]) => k !== 'enabled' && !skip.has(`${id}.${k}`)).map(([k, v]) => `<label>${esc(labels[k] || k)} ${typeof v === 'boolean' ? `<input type="checkbox" ${attr}="${id}" data-k="${k}" ${v ? 'checked' : ''}/>` : `<input type="number" step="any" ${attr}="${id}" data-k="${k}" value="${v}"/>`}</label>`).join('')}</div>`).join('')}</div>`).join('');
+  const shareP = PLAIN[0];
+  el.innerHTML = `${pageHead({ label: 'settings', title: 'Settings', lede: 'Changes apply right away: the Traders list is re-checked from saved data, no new search needed. Find traders runs a new search for wallets.', actions: searchControls('s') })}
+    <div class="card plain">
+      <h3 style="margin-top:0">Which traders count ${tip('Changes apply right away to the Traders list. No new search needed.')}</h3>
+      <div class="slider">
+        <div class="gh" title="${esc(shareP.hint)}"><span>${shareP.label} ${tip(shareP.hint)}</span><b id="shareout">${val(shareP)}%</b></div>
+        <input type="range" min="10" max="100" step="5" value="${val(shareP)}" data-p="share" title="${esc(shareP.hint)}"/>
       </div>
-      <div class="card"><h3 style="margin-top:0">All-asset radar: universe & finalists</h3>
-        ${Object.entries(CONFIG.universe).map(([k, v]) => `<label>${esc(k)} ${typeof v === 'boolean' ? `<input type="checkbox" data-s="universe" data-k="${k}" ${v ? 'checked' : ''}/>` : `<input type="number" step="any" data-s="universe" data-k="${k}" value="${v}"/>`}</label>`).join('')}
-        <label>finalists count <input type="number" data-s="finalists" data-k="count" value="${CONFIG.finalists.count}"/></label>
-        <label>N trials override (0 = auto) <input type="number" data-s="root" data-k="nTrialsOverride" value="${CONFIG.nTrialsOverride}"/></label>
-        ${Object.entries(CONFIG.signals).map(([k, v]) => `<label>${esc(k)} <input type="number" step="any" data-s="signals" data-k="${k}" value="${v}"/></label>`).join('')}
-        ${Object.entries(CONFIG.scan).map(([k, v]) => `<label>${esc(k)} <input type="number" step="any" data-s="scan" data-k="${k}" value="${v}"/></label>`).join('')}
+      <div class="pgrid">${PLAIN.slice(1).map((p) => `<label title="${esc(p.hint || '')}"><span>${p.label}</span><input type="number" step="any" min="0" data-p="${p.id}" value="${val(p)}"/></label>`).join('')}
+        <label title="How sure we must be that their results aren't luck. Strict is the default."><span>Luck check</span><select data-p="luck">${LUCK.map(([n, v]) => `<option value="${v}" ${v === luck ? 'selected' : ''}>${n}</option>`).join('')}${LUCK.some(([, v]) => v === luck) ? '' : `<option value="${luck}" selected>Custom (${luck})</option>`}</select></label>
       </div>
+      <div id="savemsg" class="muted" style="margin-top:14px;font-size:13px"></div>
     </div>
 
-    <div class="method">
-      <h2>How the filters work</h2>
-      <p>With ~50k wallets on the leaderboard, hundreds will have great-looking records by pure chance, the same way some coin-flippers throw 10 heads in a row. So no single metric is trusted. Wallets go through three layers of gates, and only wallets passing all of them become finalists. Survivors are then ranked by a skill score. Full write-up: <code>docs/FILTERS.md</code>.</p>
-      <ol>
-        <li><b>Universe (cheap, every leaderboard wallet).</b> Account ≥ ${usd(CONFIG.universe.minAccountValue)}, all-time volume ≥ ${usd(CONFIG.universe.minAllTimeVolume)}, profitable all-time and this month, monthly turnover ≤ ${CONFIG.universe.maxMonthlyTurnover}x equity (above that is market making). The best ${CONFIG.universe.deepScanCount} plus up to 30 profitable vaults get a deep scan.</li>
-        <li><b>Data & style.</b> Enough trades, long enough history, still active, intraday to few-day holding period, serious volume.</li>
-        <li><b>Your filters.</b> Asset class (memes penalised, TradFi rewarded), stop-loss usage with sane distances, and optionally whale-sized funding wallets.</li>
-        <li><b>Skill vs luck.</b> Deflated Sharpe Ratio (Sharpe judged against what the luckiest zero-skill wallets out of the ~${compact(STATUS?.nTrials || 0)} we screened would show), month-by-month consistency plus a first-half/second-half out-of-sample check, drawdown, profit not from one trade, healthy win/payoff, sane leverage, and no hidden open losses.</li>
-      </ol>
-      <p><b>Skill score</b> (ranks survivors, 0-100): ${Object.entries(META.weights).map(([k, w]) => `${k} ${Math.round(w * 100)}%`).join(' · ')}.</p>
-      <p><b>Independent traders.</b> Wallets that send money to each other, or share a funding wallet that is not an exchange-style hub (we check how many wallets it pays), are treated as one trader in the consensus, so one person with 4 accounts can't fake a consensus.</p>
-    </div>`;
-  $('#save').onclick = async () => {
-    const over = { gates: {}, universe: {}, finalists: {}, signals: {}, scan: {}, stocksScan: {} };
+    <details class="fold" data-fold="adv" ${FOLDS.has('adv') ? 'open' : ''}><summary title="Every check behind the Traders list, the search settings, and the older all-asset radar.">Advanced</summary>
+      <p><button class="btn sm" id="reset">Reset everything to defaults</button></p>
+      <details class="fold" data-fold="advgates" ${FOLDS.has('advgates') ? 'open' : ''}><summary>All Traders checks</summary><div class="cfg">${gateCards(sg, 'data-sg', plainKeys)}</div></details>
+      <details class="fold" data-fold="advsearch" ${FOLDS.has('advsearch') ? 'open' : ''}><summary>Search and Copy page</summary><div class="cfg">
+        <div class="card"><h3 style="margin-top:0">Trader search</h3>${Object.entries(CONFIG.stocksScan).filter(([k]) => k !== 'minAccountValue').map(([k, v]) => `<label>${esc(labels[k] || k)} <input type="number" step="any" data-s="stocksScan" data-k="${k}" value="${v}"/></label>`).join('')}</div>
+        <div class="card"><h3 style="margin-top:0">Copy page</h3>${Object.entries(CONFIG.signals).map(([k, v]) => `<label>${esc(k)} <input type="number" step="any" data-s="signals" data-k="${k}" value="${v}"/></label>`).join('')}
+          ${Object.entries(CONFIG.scan).map(([k, v]) => `<label>${esc(k)} <input type="number" step="any" data-s="scan" data-k="${k}" value="${v}"/></label>`).join('')}</div>
+      </div></details>
+      <details class="fold" data-fold="advradar" ${FOLDS.has('advradar') ? 'open' : ''}><summary title="The original leaderboard radar for any asset, crypto included. Kept separate from Traders.">All-asset radar</summary>
+        <p><a href="#radar">Open the all-asset radar</a> · <a href="#wallets">Every scanned wallet</a></p>
+        <div class="cfg">${gateCards(g, 'data-g')}
+          <div class="card"><h3 style="margin-top:0">Universe & finalists</h3>
+          ${Object.entries(CONFIG.universe).map(([k, v]) => `<label>${esc(k)} ${typeof v === 'boolean' ? `<input type="checkbox" data-s="universe" data-k="${k}" ${v ? 'checked' : ''}/>` : `<input type="number" step="any" data-s="universe" data-k="${k}" value="${v}"/>`}</label>`).join('')}
+          <label>finalists count <input type="number" data-s="finalists" data-k="count" value="${CONFIG.finalists.count}"/></label>
+          <label>N trials override (0 = auto) <input type="number" data-s="root" data-k="nTrialsOverride" value="${CONFIG.nTrialsOverride}"/></label></div>
+        </div></details>
+      <details class="fold" data-fold="advhow" ${FOLDS.has('advhow') ? 'open' : ''}><summary>How the checks work</summary><div class="method">
+        <p>Plenty of wallets look great by pure chance, the same way some coin-flippers throw 10 heads in a row. So no single number is trusted. Each wallet's full trade history is downloaded and has to pass every check: enough trades over enough time, still active, a holding style you can follow, real money behind it, a statistical luck test that accounts for how many wallets were compared (deflated Sharpe ratio), profit spread over many months and trades, controlled losses, sane leverage, and no hidden losing positions. The ones left are ranked by a skill score. Full write-up: <code>docs/FILTERS.md</code>.</p>
+        <p><b>Skill score</b> (0-100): ${Object.entries(META.weights).map(([k, w]) => `${k} ${Math.round(w * 100)}%`).join(' · ')}.</p>
+      </div></details>
+    </details>`;
+  const save = async () => {
+    const over = { gates: {}, stocksGates: {}, universe: {}, finalists: {}, signals: {}, scan: {}, stocksScan: {} };
     el.querySelectorAll('[data-g]').forEach((i) => { (over.gates[i.dataset.g] ||= {})[i.dataset.k] = i.type === 'checkbox' ? i.checked : Number(i.value); });
+    el.querySelectorAll('[data-sg]').forEach((i) => { (over.stocksGates[i.dataset.sg] ||= {})[i.dataset.k] = i.type === 'checkbox' ? i.checked : Number(i.value); });
     el.querySelectorAll('[data-s]').forEach((i) => { const v = i.type === 'checkbox' ? i.checked : Number(i.value); if (i.dataset.s === 'root') over[i.dataset.k] = v; else over[i.dataset.s][i.dataset.k] = v; });
+    for (const p of PLAIN) {
+      const n = Number(el.querySelector(`[data-p="${p.id}"]`).value);
+      if (!Number.isFinite(n)) continue;
+      const v = p.to ? p.to(n) : n;
+      if (p.g) (over.stocksGates[p.g] ||= {})[p.k] = v; else over[p.s][p.k] = v;
+    }
+    (over.stocksGates.luck ||= {}).minDeflatedSharpe = Number(el.querySelector('[data-p="luck"]').value);
+    $('#savemsg').textContent = 'Saving…';
     CONFIG = await api('/api/config', { method: 'POST', body: JSON.stringify(over) });
-    $('#savemsg').textContent = 'Saved.';
-    loadAll();
+    const st = await api('/api/stocks');
+    $('#savemsg').innerHTML = `Saved. <b>${st.finalists.length}</b> trader${st.finalists.length === 1 ? '' : 's'} pass now (<a href="#stocks">see the list</a>).`;
+    renderStocks(st);
   };
+  el.querySelectorAll('input, select').forEach((i) => { if (!i.dataset.watch) i.addEventListener('change', save); });
+  const slider = el.querySelector('[data-p="share"]');
+  slider.addEventListener('input', () => { $('#shareout').textContent = `${slider.value}%`; });
   $('#reset').onclick = async () => { CONFIG = await api('/api/config/reset', { method: 'POST' }); renderFilters(); loadAll(); };
+  bindSearch(el);
 }
 
 // ---------- Wallet drawer ----------
@@ -739,7 +790,7 @@ $('#drawer-close').onclick = () => $('#drawer').classList.add('hidden');
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#drawer').classList.add('hidden'); });
 
 // ---------- tabs & boot ----------
-const TAB_ALIAS = { finalists: 'radar', feed: 'radar' };
+const TAB_ALIAS = { finalists: 'radar', feed: 'radar', copy: 'signals', traders: 'stocks', settings: 'filters' };
 let activeTab = TAB_ALIAS[location.hash.slice(1)] || location.hash.slice(1) || 'stocks';
 if (!document.getElementById(`tab-${activeTab}`)?.classList.contains('tab')) activeTab = 'stocks';
 function showTab(t) {
@@ -749,7 +800,7 @@ function showTab(t) {
   history.replaceState(null, '', `#${t}`);
 }
 document.querySelectorAll('#tabs button').forEach((b) => b.onclick = () => { showTab(b.dataset.tab); if (b.dataset.tab === 'filters') renderFilters(); });
-window.addEventListener('hashchange', () => { const t = TAB_ALIAS[location.hash.slice(1)] || location.hash.slice(1); if (t && t !== activeTab && $(`#tab-${t}`)) showTab(t); });
+window.addEventListener('hashchange', () => { const t = TAB_ALIAS[location.hash.slice(1)] || location.hash.slice(1); if (t && t !== activeTab && $(`#tab-${t}`)) { showTab(t); if (t === 'filters') renderFilters(); } });
 
 async function loadAll() {
   const [rank, sig, st] = await Promise.all([api('/api/ranking'), api('/api/signals'), api('/api/stocks')]);
@@ -764,11 +815,12 @@ async function loadAll() {
   await loadAll();
   renderFilters();
   let wasRunning = false;
+  let lastLoad = Date.now();
   setInterval(async () => {
     const s = await refreshStatus().catch(() => null);
     if (!s) return;
     // While scanning, refresh the tables every so often so finalists appear as they're found.
-    if (s.running && s.progress.done % 5 === 0) loadAll();
+    if (s.running && Date.now() - lastLoad > 60e3) { lastLoad = Date.now(); loadAll(); }
     if (wasRunning && !s.running) loadAll();
     wasRunning = s.running;
   }, 5000);

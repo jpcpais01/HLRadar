@@ -30,13 +30,13 @@ Environment variables: `PORT` (default 8787), `HL_DATA_DIR` (default `./data`), 
 
 Dark, hairline-ruled layout in the same visual language as the Oazy AI Research pages (Outfit / Inter / JetBrains Mono).
 
-| Tab | What it shows |
+Three pages. Explanations sit in hover tooltips (the small ? marks and column headers).
+
+| Page | What it shows |
 |---|---|
-| **Signals** | Consensus of the wallets **you follow** (☆ on any wallet row or in the wallet view; saved in `data/follows.json`). A signal is 2+ independent followed traders holding the same asset on the same side: their avg entry, how far price has moved since, each wallet's size, entry and open time, who is on the other side (contested), and whether they got in within `signals.clusterMinutes` (15) of each other. Also recent clustered entries from fills, every followed position, and the followed-wallets list. A **Consensus / Copy mode** toggle switches to a feed of every open, add, close and flip by followed wallets (filter by wallet, action, min size), with mark now, move since their fill, and whether they still hold it, plus all their open positions. **Stocks & ETFs only** (on by default) hides every non-stock trade and position in both modes. **Re-analyse & refresh followed** re-runs the full analysis for followed wallets only (those older than `signals.reanalyzeAfterHours`), through the same rate limiter as the scan, then refreshes their positions |
-| **Traders** (home) | Wallets that mostly trade stocks, stock indices (Nasdaq-100, S&P 500) and ETFs on the HIP-3 dexes, with intraday to 3-week holds. **Find stock traders** samples live trades on every stock/ETF market to find them (they are mostly missing from the leaderboard), then screens and deep-scans them. Same gates as Finalists plus the stocks gate; per-wallet stocks share, stocks PnL, hold and top stocks |
-| **All-asset radar** | The original all-asset radar (with its trade feed) (its own **Run all-asset leaderboard scan** button; the top bar's Run scan finds stock traders). The filter funnel (how many wallets survive each gate) and the ranked finalists, plus near misses that failed exactly one gate |
-| **Wallets** | Every deep-scanned wallet and which gates it failed. Paste any address to analyse it |
-| **Settings** | The methodology, and every threshold, editable. Saving re-ranks instantly from cached data |
+| **Traders** (home) | One list of wallets that mostly trade stocks, stock indices (Nasdaq-100, S&P 500) and ETFs and pass every check, each with a Follow button. **Find traders** (also on Settings) searches the leaderboard and live stock trades, then deep-scans what it finds; tick **keep searching** to repeat until Stop. "Almost made it" and "How these were picked" (the funnel) are closed fold-outs |
+| **Copy** | For the wallets you follow (saved in `data/follows.json`), stocks and ETFs only: what they hold now, their latest trades (30, or all), and the followed list. **Where they agree** switches to assets 2+ independent followed traders hold on the same side. **Update now** re-analyses followed wallets and refreshes positions (also automatic every 2 min) |
+| **Settings** | The Traders checks in plain terms: a **stock share slider** (minimum % of trading volume in stocks/indices/ETFs, coins and commodities excluded), hold range, stock trades, track record, largest drop, leverage, account size, luck check. Changes re-rank instantly. Everything else (all gates, search settings, and the older all-asset crypto radar with its own gates) is under **Advanced**. The radar and the every-wallet list are at `#radar` and `#wallets` |
 
 Click any wallet for its full profile: realized equity curve, monthly returns, each gate with its numbers, skill-score breakdown, asset mix, stop-loss stats, funding counterparties, open positions and recent trades.
 
