@@ -29,6 +29,8 @@ export const DEFAULT_CONFIG = {
     style: { enabled: true, minMedianHoldHours: 0.25, maxMedianHoldHours: 168, maxTradesPerDay: 50, maxFillsPerDay: 400 },
     volume: { enabled: true, minVolume: 2e6, minMedianTradeNotional: 5000 },
     assetClass: { enabled: true, maxMemeShare: 0.35 },
+    // Off for the main radar; the Stocks tab ranks with it switched on (see stocksConfig).
+    stocks: { enabled: false, minShare: 0.6, requireProfit: true, minTrades: 20, minHoldHours: 0.25, maxHoldHours: 504 },
     // Stop orders: on real data most profitable HL wallets exit manually, so stop-order usage feeds the score by
     // default and the hard gate is on realized loss control. Raise minStopCoverage to require stop orders.
     riskManagement: { enabled: true, minStopCoverage: 0, minSaneStopShare: 0, minEvaluatedTrades: 10, worstTradeFloor: -0.15, p5TradeFloor: -0.04 },
@@ -63,6 +65,9 @@ export const DEFAULT_CONFIG = {
   },
   // Number of "trials" for multiple-testing correction. 0 = use number of wallets that passed the size/volume prefilter.
   nTrialsOverride: 0,
+  // ---- Stocks & ETFs discovery (Stocks tab). Most HIP-3 stock traders are not on the main leaderboard, so candidates
+  // come from sampling live trades on the stock/ETF markets of every builder dex (xyz:NVDA, xyz:XYZ100, ...). ----
+  stocksScan: { sampleMinutes: 20, minMarketVolume: 250000, maxCandidates: 400, minAccountValue: 10000, minAllTimePnl: 5000, maxMonthlyTurnover: 800, maxAgeHours: 24 },
   signals: { bigTradeUsd: 250000, bigTradeEquityPct: 0.25, freshHours: 48, clusterMinutes: 15, reanalyzeAfterHours: 1 },
 };
 
@@ -73,6 +78,7 @@ export const GATE_INFO = {
   style: { layer: 'Data & style', label: 'Intraday / few-day style', short: 'style', why: 'Median hold between 15 min and 7 days. Rejects market makers/HFT (not copyable) and long-term holders.' },
   volume: { layer: 'Data & style', label: 'Serious volume', short: 'volume', why: 'Large, sustained volume means real capital and real conviction, and filters out dust accounts.' },
   assetClass: { layer: 'Your filters', label: 'Not a memecoin gambler', short: 'memes', why: 'Memecoin PnL is dominated by lottery-like jumps. Equities, indices, commodities and majors reward analysis more.' },
+  stocks: { layer: 'Your filters', label: 'Trades stocks & ETFs', short: 'stocks', why: 'Most of the volume (60%+) is in single stocks, stock indices and ETFs (Nasdaq-100, S&P 500, NVDA, TSLA, SOXL and so on), the stocks/ETFs part is profitable on its own, and stock positions are held between 15 minutes and 3 weeks. Off for the main radar; always on in the Stocks tab.' },
   riskManagement: { layer: 'Your filters', label: 'Uses stops, sanely', short: 'stops', why: 'Losses are cut: no single trade lost more than 15% of equity and the worst 5% of trades lose under 4% each. Stop orders placed while a trade was open (at a distance that is neither noise-tight nor past liquidation) raise the score; set a minimum stop coverage to make them mandatory.' },
   funding: { layer: 'Your filters', label: 'Funded by a large wallet', short: 'funding', why: 'At least one on-HL funding counterparty holds over $1M. Off by default: most deposits arrive through the bridge, which hides the source.' },
   luck: { layer: 'Skill vs luck', label: 'Beats the luck benchmark', short: 'luck', why: 'Deflated Sharpe Ratio: the probability that the Sharpe ratio beats what the luckiest zero-skill wallets would show, given how many wallets we screened, the shortlist size, fat tails and track length. Uses daily and per-trade returns; either can pass.' },
@@ -102,6 +108,12 @@ export function evaluateGates(m, cfg) {
   add('volume', m.volume >= g.volume.minVolume && m.medianTradeNotional >= g.volume.minMedianTradeNotional,
     `$${(m.volume / 1e6).toFixed(1)}M volume, median trade $${Math.round(m.medianTradeNotional).toLocaleString()}`);
   add('assetClass', m.memeShare <= g.assetClass.maxMemeShare, `memes ${pct(m.memeShare)}, TradFi ${pct(m.tradfiShare)} of volume`);
+
+  const st = m.stocks || { share: 0, pnl: 0, nTrades: 0, medianHoldHours: null };
+  const sg = g.stocks || DEFAULT_CONFIG.gates.stocks;
+  const stHold = st.medianHoldHours ?? m.medianHoldHours;
+  add('stocks', st.share >= sg.minShare && (!sg.requireProfit || st.pnl > 0) && st.nTrades >= (sg.minTrades ?? 0) && stHold !== null && stHold >= sg.minHoldHours && stHold <= sg.maxHoldHours,
+    `stocks/ETFs ${pct(st.share)} of volume, ${st.nTrades} trades, PnL $${Math.round(st.pnl).toLocaleString()}, median stock hold ${f2(stHold)}h`);
 
   const t = m.tpsl;
   const enoughOrders = t.evaluated >= g.riskManagement.minEvaluatedTrades;
@@ -244,6 +256,15 @@ export function rankWallets(analyses, cfg, nTrials = 10000) {
   const extendedCount = rows.filter((r) => r.tier).length;
   if (cfg.extended?.enabled) funnel.push({ id: 'extended', label: 'Core + extended tier (looser luck/consistency)', layer: 'Finalists', remaining: extendedCount });
   return { rows, finalists, funnel };
+}
+
+// The Stocks tab: the same gates and score, plus the stocks gate, and holds allowed up to gates.stocks.maxHoldHours (3 weeks).
+export function stocksConfig(cfg) {
+  const maxH = Math.max(cfg.gates.style.maxMedianHoldHours, cfg.gates.stocks?.maxHoldHours ?? 504);
+  return mergeConfig(cfg, {
+    gates: { stocks: { enabled: true }, style: { maxMedianHoldHours: maxH } },
+    extended: { gates: { style: { maxMedianHoldHours: Math.max(maxH, cfg.extended?.gates?.style?.maxMedianHoldHours ?? 0) } } },
+  });
 }
 
 export function mergeConfig(base, over) {

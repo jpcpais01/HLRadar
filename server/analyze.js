@@ -1,7 +1,7 @@
 // Turns raw Hyperliquid data for one wallet into trades and metrics.
 // Everything here is pure (no network), so it can be unit-tested and re-run cheaply.
 import * as S from './stats.js';
-import { classify, CLASSES, isTradFi } from './assets.js';
+import { classify, CLASSES, isTradFi, isStockEtf } from './assets.js';
 import { markToMarket } from './mtm.js';
 
 const DAY = 86400e3;
@@ -353,6 +353,8 @@ export function computeMetrics({ address, fills: allFills, portfolio, orders, le
   const positivePnlCoins = Object.values(pnlByCoin).filter((p) => p > 0);
   const topCoins = Object.entries(volByCoin).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([coin, v]) => ({ coin, share: v / (volume || 1), pnl: pnlByCoin[coin], cls: classify(coin) }));
 
+  const stocks = stockStats({ fills, events, cleanTrips, volume, totalPnl, equityAt });
+
   const tpsl = tpslAnalysis(trades, orders, equityAt, cfg);
   const flows = flowAnalysis(ledger, address);
   const lastTrade = fills.length ? Math.max(...fills.map((f) => f.time)) : 0;
@@ -437,6 +439,7 @@ export function computeMetrics({ address, fills: allFills, portfolio, orders, le
     memeShare: mix.meme || 0,
     tradfiShare: S.sum(Object.entries(mix).filter(([k]) => isTradFi(k)).map(([, v]) => v)),
     topCoins,
+    stocks,
 
     tpsl,
     flows,
@@ -461,4 +464,37 @@ export function computeMetrics({ address, fills: allFills, portfolio, orders, le
     isOpen: t.isOpen, liquidated: t.liquidated, truncated: t.truncated,
   }));
   return { metrics: m, series, trades: recentTrades, positions: live.positions };
+}
+
+// Stocks & ETFs slice of the book (xyz:NVDA, xyz:XYZ100 ...): how much of the trading, and of the profit, is in them.
+export function stockStats({ fills, events, cleanTrips, volume, totalPnl, equityAt }) {
+  const isStock = (coin) => isStockEtf(classify(coin));
+  let vol = 0, pnl = 0;
+  const coins = {};
+  for (const f of fills) {
+    if (!isStock(f.coin)) continue;
+    const ntl = num(f.px) * num(f.sz);
+    vol += ntl;
+    pnl += num(f.closedPnl) - num(f.fee);
+    coins[f.coin] = (coins[f.coin] || 0) + ntl;
+  }
+  const ev = events.filter((e) => isStock(e.coin));
+  const wins = ev.filter((e) => e.pnl > 0);
+  const lossSum = -S.sum(ev.filter((e) => e.pnl < 0).map((e) => e.pnl));
+  const holds = cleanTrips.filter((t) => isStock(t.coin)).map((t) => t.holdMs / 3600e3);
+  return {
+    share: volume ? vol / volume : 0,
+    volume: vol,
+    pnl,
+    // Share of the wallet's realized profit made in stocks/ETFs (can exceed 1 when crypto lost money).
+    pnlShare: totalPnl > 0 ? pnl / totalPnl : null,
+    nTrades: ev.length,
+    winRate: ev.length ? wins.length / ev.length : null,
+    profitFactor: lossSum > 0 ? S.sum(wins.map((e) => e.pnl)) / lossSum : wins.length ? 99 : null,
+    returnPct: S.sum(ev.map((e) => e.pnl / equityAt(e.time))),
+    medianHoldHours: holds.length >= 5 ? S.median(holds) : null,
+    p90HoldHours: holds.length >= 5 ? S.quantile(holds, 0.9) : null,
+    nRoundTrips: holds.length,
+    topCoins: Object.entries(coins).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([coin, v]) => ({ coin, share: v / (vol || 1) })),
+  };
 }
