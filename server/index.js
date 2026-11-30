@@ -71,6 +71,7 @@ const routes = {
     const minShow = 0.2;
     const relevant = rows.filter((r) => (r.metrics.stocks?.share ?? 0) >= minShow);
     return {
+      nTrials: scanner.stocksTrials(),
       universe: { fetchedAt: u.fetchedAt || null, markets: u.markets || [], sampledTrades: u.sampledTrades || 0, pool: (u.pool || []).length, lastSample: u.lastSample || null,
         screenedOut: Object.values(u.screened || {}).filter((x) => !x.analysed).length },
       funnel: [

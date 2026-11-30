@@ -30,7 +30,7 @@ export const DEFAULT_CONFIG = {
     volume: { enabled: true, minVolume: 2e6, minMedianTradeNotional: 5000 },
     assetClass: { enabled: true, maxMemeShare: 0.35 },
     // Off for the main radar; the Stocks tab ranks with it switched on (see stocksConfig).
-    stocks: { enabled: false, minShare: 0.6, requireProfit: true, minTrades: 20, minHoldHours: 0.25, maxHoldHours: 504 },
+    stocks: { enabled: false, minShare: 0.6, requireProfit: true, minTrades: 20, minHoldHours: 0.25, maxHoldHours: 504, minVolume: 1e6, minMedianTradeNotional: 500 },
     // Stop orders: on real data most profitable HL wallets exit manually, so stop-order usage feeds the score by
     // default and the hard gate is on realized loss control. Raise minStopCoverage to require stop orders.
     riskManagement: { enabled: true, minStopCoverage: 0, minSaneStopShare: 0, minEvaluatedTrades: 10, worstTradeFloor: -0.15, p5TradeFloor: -0.04 },
@@ -78,7 +78,7 @@ export const GATE_INFO = {
   style: { layer: 'Data & style', label: 'Intraday / few-day style', short: 'style', why: 'Median hold between 15 min and 7 days. Rejects market makers/HFT (not copyable) and long-term holders.' },
   volume: { layer: 'Data & style', label: 'Serious volume', short: 'volume', why: 'Large, sustained volume means real capital and real conviction, and filters out dust accounts.' },
   assetClass: { layer: 'Your filters', label: 'Not a memecoin gambler', short: 'memes', why: 'Memecoin PnL is dominated by lottery-like jumps. Equities, indices, commodities and majors reward analysis more.' },
-  stocks: { layer: 'Your filters', label: 'Trades stocks & ETFs', short: 'stocks', why: 'Most of the volume (60%+) is in single stocks, stock indices and ETFs (Nasdaq-100, S&P 500, NVDA, TSLA, SOXL and so on), the stocks/ETFs part is profitable on its own, and stock positions are held between 15 minutes and 3 weeks. Off for the main radar; always on in the Stocks tab.' },
+  stocks: { layer: 'Your filters', label: 'Trades stocks & ETFs', short: 'stocks', why: 'Most of the volume (60%+) is in single stocks, stock indices and ETFs (Nasdaq-100, S&P 500, NVDA, TSLA, SOXL and so on), the stocks/ETFs part is profitable on its own, and stock positions are held between 15 minutes and 3 weeks. Off for the main radar; always on in the Stocks tab, which also lowers the volume bar to minVolume / minMedianTradeNotional.' },
   riskManagement: { layer: 'Your filters', label: 'Uses stops, sanely', short: 'stops', why: 'Losses are cut: no single trade lost more than 15% of equity and the worst 5% of trades lose under 4% each. Stop orders placed while a trade was open (at a distance that is neither noise-tight nor past liquidation) raise the score; set a minimum stop coverage to make them mandatory.' },
   funding: { layer: 'Your filters', label: 'Funded by a large wallet', short: 'funding', why: 'At least one on-HL funding counterparty holds over $1M. Off by default: most deposits arrive through the bridge, which hides the source.' },
   luck: { layer: 'Skill vs luck', label: 'Beats the luck benchmark', short: 'luck', why: 'Deflated Sharpe Ratio: the probability that the Sharpe ratio beats what the luckiest zero-skill wallets would show, given how many wallets we screened, the shortlist size, fat tails and track length. Uses daily and per-trade returns; either can pass.' },
@@ -258,12 +258,15 @@ export function rankWallets(analyses, cfg, nTrials = 10000) {
   return { rows, finalists, funnel };
 }
 
-// The Stocks tab: the same gates and score, plus the stocks gate, and holds allowed up to gates.stocks.maxHoldHours (3 weeks).
+// The Stocks tab: the same gates and score, plus the stocks gate, holds allowed up to gates.stocks.maxHoldHours
+// (3 weeks), and a lower size bar (stock markets are younger and thinner; you copy the decisions, not the size).
 export function stocksConfig(cfg) {
-  const maxH = Math.max(cfg.gates.style.maxMedianHoldHours, cfg.gates.stocks?.maxHoldHours ?? 504);
+  const st = { ...DEFAULT_CONFIG.gates.stocks, ...cfg.gates.stocks };
+  const maxH = Math.max(cfg.gates.style.maxMedianHoldHours, st.maxHoldHours);
+  const volume = { minVolume: st.minVolume, minMedianTradeNotional: st.minMedianTradeNotional };
   return mergeConfig(cfg, {
-    gates: { stocks: { enabled: true }, style: { maxMedianHoldHours: maxH } },
-    extended: { gates: { style: { maxMedianHoldHours: Math.max(maxH, cfg.extended?.gates?.style?.maxMedianHoldHours ?? 0) } } },
+    gates: { stocks: { enabled: true }, style: { maxMedianHoldHours: maxH }, volume },
+    extended: { gates: { style: { maxMedianHoldHours: Math.max(maxH, cfg.extended?.gates?.style?.maxMedianHoldHours ?? 0) }, volume } },
   });
 }
 

@@ -579,7 +579,12 @@ export class Scanner {
 
   stocksRanking() {
     const list = [...this.analyses.values()].map((a) => ({ ...a, entity: this.entities[a.metrics.address] || a.metrics.address }));
-    return rankWallets(list, stocksConfig(this.config), this.nTrials());
+    return rankWallets(list, stocksConfig(this.config), this.stocksTrials());
+  }
+
+  // Luck benchmark for the Stocks tab: the wallets this search actually compared, i.e. every stock trader seen.
+  stocksTrials() {
+    return this.config.nTrialsOverride || Math.max(1000, this.stocksUniverse?.pool?.length || 0) || this.nTrials();
   }
 
   signalsView() {

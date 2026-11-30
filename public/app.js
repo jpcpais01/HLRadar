@@ -501,7 +501,7 @@ async function renderStocks(st) {
   const g = CONFIG.gates.stocks;
   el.innerHTML = `
     <div class="sighead"><div><h2 style="margin:0">Stocks &amp; ETFs traders</h2>
-      <p class="sub" style="margin:4px 0 0">Wallets that mostly trade single stocks, stock indices (Nasdaq-100 = XYZ100, S&amp;P 500) and ETFs on Hyperliquid's builder dexes, held ${hold(g.minHoldHours)} to ${hold(g.maxHoldHours)}. Same skill-vs-luck gates as the main radar, plus: ${pct(g.minShare, 0)}+ of volume in stocks/ETFs and a profitable stocks book.
+      <p class="sub" style="margin:4px 0 0">Wallets that mostly trade single stocks, stock indices (Nasdaq-100 = XYZ100, S&amp;P 500) and ETFs on Hyperliquid's builder dexes, held ${hold(g.minHoldHours)} to ${hold(g.maxHoldHours)}. Same skill-vs-luck gates as the main radar, plus: ${pct(g.minShare, 0)}+ of volume in stocks/ETFs and a profitable stocks book; the size bar is lower (${usd(g.minVolume)} volume, ${usd(g.minMedianTradeNotional)} median trade) and the luck test counts the ${compact(s.nTrials)} stock traders compared, not the whole leaderboard.
       Most of these traders are not on the main leaderboard, so <b>Find stock traders</b> samples live trades on every stock/ETF market for a while, then screens and deep-scans the wallets it saw.</p></div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <label class="muted">sample <input id="smin" type="number" min="1" max="240" value="${CONFIG.stocksScan.sampleMinutes}" class="inp" style="width:64px"/> min</label>
@@ -522,7 +522,7 @@ async function renderStocks(st) {
       <div class="card"><h3 style="margin-top:0">Busiest stock/ETF markets</h3>
         <div>${u.markets.slice(0, 30).map((m) => `<span class="chip">${coinName(m.coin)} ${usd(m.vlm)}</span>`).join(' ') || '<span class="muted">Run "Find stock traders" to list them.</span>'}</div>
         <p class="sub" style="margin-top:10px">Follow wallets here (☆) and switch Signals to <b>Copy mode</b> with <b>Stocks &amp; ETFs only</b> to see every stock trade they make.</p>
-        ${core.length ? `<button class="btn" id="sfollow">Follow the top ${Math.min(10, core.length)} core stock finalists</button>` : ''}</div>
+        ${core.length ? `<button class="btn" id="sfollow">Follow the top ${Math.min(10, core.length)} core stock finalist${core.length > 1 ? "s" : ""}</button>` : ''}</div>
     </div>
     <h2>Stock finalists</h2><div class="card" id="sfin"></div>
     <h2>Other stock traders</h2><p class="sub">Scanned wallets with 20%+ of volume in stocks/ETFs that fail at least one gate (hover a chip for the gate).</p><div class="card" id="soth"></div>`;
