@@ -152,4 +152,5 @@ http.createServer(handle).listen(PORT, () => {
 const LIVE_MS = Number(process.env.HL_LIVE_MS || 120000);
 setInterval(() => { if (!scanner.running) scanner.refreshLive().catch((e) => console.error('live refresh:', e.message)); }, LIVE_MS);
 if (scanner.analyses.size) scanner.refreshLive().catch(() => {});
-if (process.env.HL_AUTOSCAN === '1' || (!scanner.analyses.size && process.env.HL_AUTOSCAN !== '0')) scanner.runScan();
+// First start with no data: find stock & ETF traders (the main goal); the all-asset scan is on the Finalists tab.
+if (process.env.HL_AUTOSCAN === '1' || (!scanner.analyses.size && process.env.HL_AUTOSCAN !== '0')) scanner.runStocksScan();

@@ -362,7 +362,8 @@ export class Scanner {
 
   trackedAddresses() {
     const { finalists } = this.ranking();
-    return [...new Set([...finalists.map((f) => f.metrics.address), ...Object.keys(this.follows)])];
+    const stocks = this.stocksRanking().finalists;
+    return [...new Set([...stocks.map((f) => f.metrics.address), ...finalists.map((f) => f.metrics.address), ...Object.keys(this.follows)])];
   }
 
   // addrs = null refreshes everything tracked (finalists + followed) and drops wallets no longer tracked.
@@ -529,8 +530,10 @@ export class Scanner {
     const todo = rows.filter((r) => !(Date.now() - (checked[r.ethAddress.toLowerCase()] || 0) < 7 * 86400e3));
     this.progress = { ...this.progress, phase: `Checking ${todo.length} leaderboard wallets for stock positions`, total: todo.length, done: 0 };
     const found = [];
-    for (const r of todo) {
-      if (this.stopRequested) break;
+    // A few requests in flight: these calls are light (2 weight), so round-trip latency, not the rate limit, is the bottleneck.
+    let next = 0;
+    const worker = async () => { while (next < todo.length && !this.stopRequested) await check(todo[next++]); };
+    const check = async (r) => {
       const addr = r.ethAddress.toLowerCase();
       let eq = 0, pos = 0;
       for (const d of dexes) {
@@ -544,8 +547,9 @@ export class Scanner {
       if (eq > 0 || pos > 0) found.push({ address: addr, n: 0, ntl: 0, coins: {}, lastSeen: 0, lb: true, stockEquity: eq, displayName: r.displayName });
       this.progress.done++;
       this.progress.traders = found.length;
-    }
+    };
     this.stocksUniverse.lbChecked = checked;
+    await Promise.all(Array.from({ length: 6 }, worker));
     return found;
   }
 
