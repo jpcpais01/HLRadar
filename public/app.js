@@ -42,7 +42,7 @@ const CLASS_COLORS = { index: '#4fd8ff', equity: '#8f7bff', commodity: '#ffb347'
 const strip = (h) => String(h ?? '').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&');
 const tip = (text) => `<span class="tip" title="${esc(strip(text))}">?</span>`;
 // Page header in the Oazy style: mono label, title with its explanation on hover, actions on the right.
-const pageHead = ({ label, title, lede = '', actions = '', back = false }) => `<div class="page-head"><div><span class="label">${back ? '<a href="#filters">← settings</a> · ' : '// '}${label}</span><h1>${title}${lede ? ` ${tip(lede)}` : ''}</h1></div>${actions ? `<div class="actions">${actions}</div>` : ''}</div>`;
+const pageHead = ({ label, title, lede = '', actions = '' }) => `<div class="page-head"><div><span class="label">// ${label}</span><h1>${title}${lede ? ` ${tip(lede)}` : ''}</h1></div>${actions ? `<div class="actions">${actions}</div>` : ''}</div>`;
 
 // ---------- generic sortable table ----------
 function table(el, rows, cols, { onClick, sortKey, desc = true, empty = 'Nothing here yet.' } = {}) {
@@ -102,14 +102,6 @@ function barChart(items, { w = 900, h = 160, fmt = (v) => pct(v, 0) } = {}) {
     }).join('')}
   </svg>`;
 }
-
-function mixBar(mix) {
-  const parts = Object.entries(mix || {}).sort((a, b) => b[1] - a[1]);
-  let left = 0;
-  const title = parts.map(([k, v]) => `${META?.classes[k]?.label || k}: ${pct(v, 0)}`).join('\n');
-  return `<div class="bar" title="${esc(title)}" style="min-width:110px">${parts.map(([k, v]) => { const s = `<i style="left:${left * 100}%;width:${v * 100}%;background:${CLASS_COLORS[k] || '#666'}"></i>`; left += v; return s; }).join('')}</div>`;
-}
-const legend = () => Object.entries(META.classes).map(([k, c]) => `<span class="chip"><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${CLASS_COLORS[k]};margin-right:5px"></span>${esc(c.label)}</span>`).join('');
 
 // ---------- status bar ----------
 async function refreshStatus() {
@@ -224,10 +216,10 @@ function signalCard(r, win) {
   </div>`;
 }
 
-// ---------- Signals: consensus of followed wallets, or copy mode (every trade) ----------
+// ---------- Copy page: every trade of followed wallets, or where they agree ----------
 let SIG_MODE = (() => { try { return localStorage.getItem('hlr.copyView') || 'copy'; } catch { return 'copy'; } })();
 let COPY_FILTER = { wallet: '', kind: '', minUsd: 0 };
-// Stocks & ETFs only: hides every crypto / commodity position and trade in both Signals modes.
+// Stocks & ETFs only: hides every crypto / commodity position and trade in both Copy views.
 const SIG_STOCKS = true;
 const isStockCls = (cls) => cls === 'index' || cls === 'equity';
 function stocksOnly(c) {
@@ -459,74 +451,6 @@ async function renderSignals(sig) {
   });
 }
 
-// ---------- Finalists ----------
-const walletCols = (withFailed) => [
-  { key: 'rank', label: '#', fmt: (r, i) => i + 1, sort: (r) => -r.score },
-  { key: 'address', label: 'Wallet', l: true, fmt: (r) => `${star(r.address)}${r.tier === 'core' ? '<span class="chip strong" title="passes every strict gate">core</span>' : r.tier === 'extended' ? '<span class="chip moderate" title="passes the looser extended-tier gates; counts half in the consensus">ext</span>' : ''}<span class="mono">${short(r.address)}</span> ${r.name ? `<span class="muted">${esc(r.name)}</span>` : ''} ${r.source === 'vault' ? '<span class="chip">vault</span>' : ''}${r.entity !== r.address ? '<span class="chip" title="linked by funding to another scanned wallet">linked</span>' : ''}` },
-  { key: 'score', label: 'Skill', fmt: (r) => `<b>${f2(r.score, 0)}</b>` },
-  { key: 'accountValue', label: 'Equity', fmt: (r) => usd(r.accountValue) },
-  { key: 'totalPnl', label: 'Realized PnL', fmt: (r) => usd(r.totalPnl), cls: (r) => sgn(r.totalPnl) },
-  { key: 'totalReturn', label: 'Return', fmt: (r) => pct(r.totalReturn, 0), cls: (r) => sgn(r.totalReturn) },
-  { key: 'annSharpe', label: 'Sharpe', fmt: (r) => f2(r.annSharpe) },
-  { key: 'dsr', label: 'DSR', fmt: (r) => f2(Math.max(r.dsr, r.tradeDsr)), sort: (r) => Math.max(r.dsr, r.tradeDsr), tip: 'Deflated Sharpe (best of daily / per-trade): probability the edge is real after correcting for how many wallets were screened' },
-  { key: 'maxDrawdown', label: 'Max DD', fmt: (r) => pct(r.maxDrawdown, 0) },
-  { key: 'positiveMonthShare', label: '+Months', fmt: (r) => pct(r.positiveMonthShare, 0) },
-  { key: 'nTrades', label: 'Trades', fmt: (r) => r.nTrades },
-  { key: 'winRate', label: 'Win', fmt: (r) => pct(r.winRate, 0) },
-  { key: 'profitFactor', label: 'PF', fmt: (r) => f2(r.profitFactor) },
-  { key: 'medianHoldHours', label: 'Hold', fmt: (r) => hold(r.medianHoldHours) },
-  { key: 'medianLeverage', label: 'Lev', fmt: (r) => `${f2(r.medianLeverage, 1)}x` },
-  { key: 'slCoverage', label: 'Stops', fmt: (r) => pct(r.slCoverage, 0) },
-  { key: 'assetMix', label: 'Asset mix', fmt: (r) => mixBar(r.assetMix), sort: (r) => r.tradfiShare },
-  ...(withFailed ? [{ key: 'failed', label: 'Failed gates', l: true, cls: () => 'wrap', fmt: (r) => r.failed.length ? r.failed.map((f) => `<span class="chip short" title="${esc(META.gates[f]?.label || f)}">${esc(META.gates[f]?.short || f)}</span>`).join('') : '<span class="chip long">passes all</span>', sort: (r) => -r.failed.length }] : []),
-];
-
-async function renderFinalists(rank) {
-  const el = $('#tab-finalists');
-  const max = Math.max(...rank.funnel.map((f) => f.remaining), 1);
-  let lastLayer = null;
-  const nearMiss = rank.rows.filter((r) => !r.tier && (r.failedExtended || r.failed).length === 1);
-  el.innerHTML = `${pageHead({ label: 'all-asset radar', title: 'Every asset, <em>from the leaderboard</em>',
-      back: true, lede: `The original radar: the top ${CONFIG.universe.deepScanCount} leaderboard wallets by return and size, any asset (mostly crypto). For stocks, use Traders.`,
-      actions: `<button class="btn" id="cryptoscan" ${STATUS?.running ? 'disabled' : ''}>Run all-asset scan</button>` })}
-    <div class="grid cols-2">
-      <div class="card funnel"><h3 style="margin-top:0">Filter funnel</h3>${rank.funnel.map((f) => {
-        const head = f.layer !== lastLayer ? `<div class="layer">${esc(f.layer)}</div>` : '';
-        lastLayer = f.layer;
-        return `${head}<div class="row"><span>${esc(f.label)}</span><div class="fb" style="width:${Math.max(0.4, (Math.log10(1 + f.remaining) / Math.log10(1 + max)) * 100)}%"></div><span class="mono" style="text-align:right">${f.remaining.toLocaleString()}</span></div>`;
-      }).join('')}<p class="muted" style="font-size:12px">Bar lengths are log-scaled. Gates apply in order; every gate is explained in the Filters tab.</p></div>
-      <div class="card"><h3 style="margin-top:0">Finalists</h3>
-        <p class="sub" style="margin:0"><b>Core</b>: pass every strict gate (top ${CONFIG.finalists.count}). <b>Extended</b>: pass slightly looser luck, consistency and loss gates but every safety rule (top ${CONFIG.extended.count}); they count ${pct(CONFIG.extended.weight, 0)} in the consensus. Both drive the Signals and Trade feed tabs.</p>
-        <div class="grid cols-4" style="margin-top:12px">
-          <div class="kpi"><div class="v">${rank.finalists.filter((r) => r.tier === 'core').length} + ${rank.finalists.filter((r) => r.tier === 'extended').length}</div><div class="l">core + extended finalists</div></div>
-          <div class="kpi"><div class="v">${usd(rank.finalists.reduce((s, r) => s + (r.accountValue || 0), 0))}</div><div class="l">combined equity</div></div>
-          <div class="kpi"><div class="v">${nearMiss.length}</div><div class="l">near misses (fail 1 gate)</div></div>
-        </div>
-        <div style="margin-top:12px">${legend()}</div>
-      </div>
-    </div>
-    <h2>Finalists</h2><div class="card" id="fin"></div>
-    <h2>Near misses ${tip('Failed exactly one gate. Worth a manual look, or a sign a threshold is too strict.')}</h2><div class="card" id="near"></div>`;
-  $('#cryptoscan')?.addEventListener('click', async () => { await api('/api/scan/start', { method: 'POST', body: '{}' }); refreshStatus(); });
-  table($('#fin'), rank.finalists, walletCols(false), { sortKey: 'score', onClick: (r) => openWallet(r.address), empty: 'No finalists yet. Run a scan, or loosen a gate in the Filters tab.' });
-  table($('#near'), nearMiss, walletCols(true), { sortKey: 'score', onClick: (r) => openWallet(r.address) });
-}
-
-async function renderWallets(rank) {
-  const el = $('#tab-wallets');
-  el.innerHTML = `${pageHead({ label: 'wallets', title: 'Every scanned <em>wallet</em>', back: true, lede: 'All deep-scanned wallets and the gates they failed. Paste any address to analyse it.' })}
-    <div style="display:flex;gap:8px;margin-bottom:12px"><input id="addr" placeholder="0x… wallet address" style="flex:1;max-width:460px;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font:inherit"/><button class="btn primary" id="add">Analyse wallet</button><span id="addmsg" class="muted"></span></div>
-    <div class="card" id="all"></div>`;
-  table($('#all'), rank.rows, walletCols(true), { sortKey: 'score', onClick: (r) => openWallet(r.address) });
-  $('#add').onclick = async () => {
-    const a = $('#addr').value.trim();
-    if (!/^0x[0-9a-fA-F]{40}$/.test(a)) { $('#addmsg').textContent = 'Not a valid address'; return; }
-    $('#addmsg').textContent = 'Analysing (can take a minute)…';
-    try { await api(`/api/wallet/${a}/scan`, { method: 'POST' }); $('#addmsg').textContent = ''; await loadAll(); openWallet(a.toLowerCase()); }
-    catch (e) { $('#addmsg').textContent = e.message; }
-  };
-}
-
 // ---------- Traders (stocks & ETFs) ----------
 // Remember which fold-out boxes are open, so the periodic refresh doesn't snap them shut.
 const FOLDS = new Set();
@@ -637,30 +561,6 @@ async function renderStocks(st) {
   $('#chkaddr').onkeydown = (e) => { if (e.key === 'Enter') check(); };
 }
 
-// ---------- Trade feed ----------
-async function renderFeed() {
-  const el = $('#tab-feed');
-  const c = await api('/api/consensus');
-  el.innerHTML = `<h2>Trade feed</h2><p class="sub">All-asset finalists' fills from the last ${CONFIG.signals.freshHours}h, grouped into trades. Big = at least ${usd(CONFIG.signals.bigTradeUsd)} or ${pct(CONFIG.signals.bigTradeEquityPct, 0)} of the wallet's equity.</p>
-    <label class="muted"><input type="checkbox" id="bigonly" checked/> big trades only</label><div class="card" id="feedt" style="margin-top:10px"></div>`;
-  const draw = () => {
-    const rows = $('#bigonly').checked ? c.events.filter((e) => e.big) : c.events;
-    table($('#feedt'), rows, [
-      { key: 'time', label: 'When', l: true, fmt: (e) => `${ago(e.time)} <span class="muted">${new Date(e.time).toLocaleString()}</span>` },
-      { key: 'address', label: 'Wallet', l: true, fmt: (e) => `<span class="mono">${short(e.address)}</span>` },
-      { key: 'coin', label: 'Asset', l: true, fmt: (e) => `<b>${coinName(e.coin)}</b>` },
-      { key: 'kind', label: 'Action', fmt: (e) => `${e.kind === 'open' ? (e.flip ? 'Flip to' : 'Open') : 'Close'} ${sideChip(e.side)}` },
-      { key: 'notional', label: 'Notional', fmt: (e) => usd(e.notional) },
-      { key: 'equityPct', label: '% equity', fmt: (e) => pct(e.equityPct, 0) },
-      { key: 'avgPx', label: 'Avg px', fmt: (e) => f2(e.avgPx, 4) },
-      { key: 'pnl', label: 'Realized', fmt: (e) => (e.kind === 'close' ? usd(e.pnl) : ''), cls: (e) => sgn(e.pnl) },
-      { key: 'score', label: 'Skill', fmt: (e) => f2(e.score, 0) },
-    ], { sortKey: 'time', onClick: (e) => openWallet(e.address), empty: 'No trades in the window (or positions not refreshed yet).' });
-  };
-  $('#bigonly').onchange = draw;
-  draw();
-}
-
 // ---------- Settings ----------
 // The handful of Traders checks people actually change. Each maps to one value in config.stocksGates or stocksScan;
 // `to`/`from` convert between the plain unit shown and the stored value.
@@ -680,7 +580,6 @@ const LUCK = [['Strict', 0.5], ['Normal', 0.3], ['Loose', 0.15]];
 async function renderFilters() {
   const el = $('#tab-filters');
   const sg = CONFIG.stocksGates;
-  const g = CONFIG.gates;
   const plainKeys = new Set(PLAIN.filter((p) => p.g).map((p) => `${p.g}.${p.k}`).concat('luck.minDeflatedSharpe'));
   const val = (p) => { const v = p.g ? sg[p.g][p.k] : CONFIG[p.s][p.k]; return p.from ? p.from(v) : v; };
   const luck = sg.luck.minDeflatedSharpe;
@@ -709,30 +608,21 @@ async function renderFilters() {
       <button class="btn" id="unfall" ${FOLLOWS.size ? '' : 'disabled'} title="Stops following every wallet. Copy will be empty until you follow some again.">Unfollow all</button>
     </div>
 
-    <details class="fold" data-fold="adv" ${FOLDS.has('adv') ? 'open' : ''}><summary title="Every check behind the Traders list, the search settings, and the older all-asset radar.">Advanced</summary>
+    <details class="fold" data-fold="adv" ${FOLDS.has('adv') ? 'open' : ''}><summary title="Every check behind the Traders list, and the search settings.">Advanced</summary>
       <p><button class="btn sm" id="reset">Reset everything to defaults</button></p>
       <details class="fold" data-fold="advgates" ${FOLDS.has('advgates') ? 'open' : ''}><summary>All Traders checks</summary><div class="cfg">${gateCards(sg, 'data-sg', plainKeys)}</div></details>
       <details class="fold" data-fold="advsearch" ${FOLDS.has('advsearch') ? 'open' : ''}><summary>Search and Copy page</summary><div class="cfg">
         <div class="card"><h3 style="margin-top:0">Trader search</h3>${Object.entries(CONFIG.stocksScan).filter(([k]) => k !== 'minAccountValue').map(([k, v]) => `<label>${esc(labels[k] || k)} <input type="number" step="any" data-s="stocksScan" data-k="${k}" value="${v}"/></label>`).join('')}</div>
-        <div class="card"><h3 style="margin-top:0">Copy page</h3>${Object.entries(CONFIG.signals).map(([k, v]) => `<label>${esc(k)} <input type="number" step="any" data-s="signals" data-k="${k}" value="${v}"/></label>`).join('')}
+        <div class="card"><h3 style="margin-top:0">Copy page</h3>${Object.entries(CONFIG.signals).filter(([k]) => !k.startsWith('bigTrade')).map(([k, v]) => `<label>${esc(k)} <input type="number" step="any" data-s="signals" data-k="${k}" value="${v}"/></label>`).join('')}
           ${Object.entries(CONFIG.scan).map(([k, v]) => `<label>${esc(k)} <input type="number" step="any" data-s="scan" data-k="${k}" value="${v}"/></label>`).join('')}</div>
       </div></details>
-      <details class="fold" data-fold="advradar" ${FOLDS.has('advradar') ? 'open' : ''}><summary title="The original leaderboard radar for any asset, crypto included. Kept separate from Traders.">All-asset radar</summary>
-        <p><a href="#radar">Open the all-asset radar</a> · <a href="#wallets">Every scanned wallet</a></p>
-        <div class="cfg">${gateCards(g, 'data-g')}
-          <div class="card"><h3 style="margin-top:0">Universe & finalists</h3>
-          ${Object.entries(CONFIG.universe).map(([k, v]) => `<label>${esc(k)} ${typeof v === 'boolean' ? `<input type="checkbox" data-s="universe" data-k="${k}" ${v ? 'checked' : ''}/>` : `<input type="number" step="any" data-s="universe" data-k="${k}" value="${v}"/>`}</label>`).join('')}
-          <label>finalists count <input type="number" data-s="finalists" data-k="count" value="${CONFIG.finalists.count}"/></label>
-          <label>N trials override (0 = auto) <input type="number" data-s="root" data-k="nTrialsOverride" value="${CONFIG.nTrialsOverride}"/></label></div>
-        </div></details>
       <details class="fold" data-fold="advhow" ${FOLDS.has('advhow') ? 'open' : ''}><summary>How the checks work</summary><div class="method">
         <p>Plenty of wallets look great by pure chance, the same way some coin-flippers throw 10 heads in a row. So no single number is trusted. Each wallet's full trade history is downloaded and has to pass every check: enough trades over enough time, still active, a holding style you can follow, real money behind it, a statistical luck test that accounts for how many wallets were compared (deflated Sharpe ratio), profit spread over many months and trades, controlled losses, sane leverage, and no hidden losing positions. The ones left are ranked by a skill score. Full write-up: <code>docs/FILTERS.md</code>.</p>
         <p><b>Skill score</b> (0-100): ${Object.entries(META.weights).map(([k, w]) => `${k} ${Math.round(w * 100)}%`).join(' · ')}.</p>
       </div></details>
     </details>`;
   const save = async () => {
-    const over = { gates: {}, stocksGates: {}, universe: {}, finalists: {}, signals: {}, scan: {}, stocksScan: {} };
-    el.querySelectorAll('[data-g]').forEach((i) => { (over.gates[i.dataset.g] ||= {})[i.dataset.k] = i.type === 'checkbox' ? i.checked : Number(i.value); });
+    const over = { stocksGates: {}, signals: {}, scan: {}, stocksScan: {} };
     el.querySelectorAll('[data-sg]').forEach((i) => { (over.stocksGates[i.dataset.sg] ||= {})[i.dataset.k] = i.type === 'checkbox' ? i.checked : Number(i.value); });
     el.querySelectorAll('[data-s]').forEach((i) => { const v = i.type === 'checkbox' ? i.checked : Number(i.value); if (i.dataset.s === 'root') over[i.dataset.k] = v; else over[i.dataset.s][i.dataset.k] = v; });
     for (const p of PLAIN) {
@@ -887,7 +777,7 @@ document.addEventListener('click', (e) => {
 });
 
 // ---------- tabs & boot ----------
-const TAB_ALIAS = { finalists: 'radar', feed: 'radar', copy: 'signals', traders: 'stocks', settings: 'filters' };
+const TAB_ALIAS = { copy: 'signals', traders: 'stocks', settings: 'filters' };
 let activeTab = TAB_ALIAS[location.hash.slice(1)] || location.hash.slice(1) || 'stocks';
 if (!document.getElementById(`tab-${activeTab}`)?.classList.contains('tab')) activeTab = 'stocks';
 function showTab(t) {
@@ -900,9 +790,9 @@ document.querySelectorAll('#tabs button').forEach((b) => b.onclick = () => { sho
 window.addEventListener('hashchange', () => { const t = TAB_ALIAS[location.hash.slice(1)] || location.hash.slice(1); if (t && t !== activeTab && $(`#tab-${t}`)) { showTab(t); if (t === 'filters') renderFilters(); } });
 
 async function loadAll() {
-  const [rank, sig, st] = await Promise.all([api('/api/ranking'), api('/api/signals'), api('/api/stocks')]);
+  const [sig, st] = await Promise.all([api('/api/signals'), api('/api/stocks')]);
   FOLLOWS = new Set(sig.followed.map((w) => w.address));
-  await Promise.all([renderSignals(sig), renderFinalists(rank), renderStocks(st), renderWallets(rank), renderFeed()]);
+  await Promise.all([renderSignals(sig), renderStocks(st)]);
 }
 
 (async function boot() {

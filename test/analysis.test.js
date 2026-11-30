@@ -178,14 +178,14 @@ test('stocks tab: stock/ETF trader passes the stocks gate, crypto trader with th
   assert.ok(a.metrics.stocks.pnl > 0 && a.metrics.stocks.nTrades > 100);
   assert.ok(Math.abs(a.metrics.stocks.medianHoldHours - 6) < 0.01);
   assert.equal(b.metrics.stocks.share, 0);
-  // Off in the main radar, on in the Stocks tab.
+  // Off in the base gate set, on in the Traders gate set.
   assert.equal(evaluateGates(b.metrics, DEFAULT_CONFIG).find((g) => g.id === 'stocks').enabled, false);
   const { finalists, rows } = rankWallets([{ ...a, meta: {}, entity: 'a' }, { ...b, meta: {}, entity: 'b' }], stocksConfig(DEFAULT_CONFIG), 5000);
   assert.deepEqual(finalists.map((f) => f.metrics.address), [a.metrics.address]);
   assert.ok(rows.find((r) => r.metrics.address === b.metrics.address).failed.includes('stocks'));
-  // Stocks tab allows multi-week holds; the main radar stops at 7 days.
+  // Traders allow multi-week holds; the base set stops at 7 days.
   assert.equal(stocksConfig(DEFAULT_CONFIG).gates.style.maxMedianHoldHours, 504);
-  // Traders settings are their own: changing them doesn't touch the all-asset radar, and vice versa.
+  // Traders settings are their own gate set, independent of the base set.
   const cfg = mergeConfig(DEFAULT_CONFIG, { stocksGates: { drawdown: { maxDrawdown: 0.1 } }, gates: { drawdown: { maxDrawdown: 0.5 } } });
   assert.equal(stocksConfig(cfg).gates.drawdown.maxDrawdown, 0.1);
   assert.equal(cfg.gates.drawdown.maxDrawdown, 0.5);

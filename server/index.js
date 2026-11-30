@@ -41,31 +41,12 @@ function summary(r) {
 const routes = {
   'GET /api/status': () => ({
     progress: scanner.progress, running: scanner.running, followed: Object.keys(scanner.follows).length,
-    universe: scanner.universe && { fetchedAt: scanner.universe.fetchedAt, totalRows: scanner.universe.totalRows, sizeQualified: scanner.universe.sizeQualified, prefiltered: scanner.universe.prefiltered, candidates: scanner.universe.candidates.length },
     analysed: scanner.analyses.size, nTrials: scanner.nTrials(), liveUpdatedAt: scanner.live.updatedAt, api: scanner.hl.stats, stream: stream.status(),
   }),
   'GET /api/meta': () => ({ gates: GATE_INFO, weights: SCORE_WEIGHTS, classes: CLASSES, defaults: DEFAULT_CONFIG }),
   'GET /api/config': () => scanner.config,
   'POST /api/config': async (req) => scanner.saveConfig(await readBody(req)),
   'POST /api/config/reset': () => scanner.resetConfig(),
-  'GET /api/ranking': () => {
-    const { rows, finalists, funnel } = scanner.ranking();
-    const universe = scanner.universe;
-    return {
-      funnel: [
-        ...(universe ? [
-          { id: 'leaderboard', label: 'Leaderboard wallets', layer: 'Universe', remaining: universe.totalRows },
-          { id: 'size', label: 'Size & volume (these count as "trials")', layer: 'Universe', remaining: universe.sizeQualified },
-          { id: 'prefilter', label: 'Profitable, not HFT', layer: 'Universe', remaining: universe.prefiltered },
-          { id: 'selected', label: 'Top candidates + vaults', layer: 'Universe', remaining: universe.candidates.length },
-        ] : []),
-        { id: 'deep', label: 'Passed quick screen, deep-scanned', layer: 'Universe', remaining: rows.length },
-        ...funnel,
-      ],
-      finalists: finalists.map(summary),
-      rows: rows.map(summary),
-    };
-  },
   'GET /api/stocks': () => {
     const { rows, finalists, funnel } = scanner.stocksRanking();
     const u = scanner.stocksUniverse || {};
@@ -92,12 +73,6 @@ const routes = {
     if (b.mode === 'watch') return scanner.runStocksScan({ watch: true, hours: b.hours ?? 24 });
     return scanner.runStocksScan({ sampleMinutes: b.sampleMinutes ?? scanner.config.stocksScan.sampleMinutes, watch: !!b.watch, leaderboard: b.leaderboard !== false });
   },
-  'GET /api/consensus': () => scanner.consensusView(),
-  'POST /api/scan/start': async (req) => {
-    const body = await readBody(req);
-    scanner.runScan({ refreshUniverse: body.refreshUniverse !== false, maxAgeHours: body.maxAgeHours ?? 24 });
-    return { started: true };
-  },
   'POST /api/scan/stop': () => { scanner.stopRequested = true; return { stopping: true }; },
   'GET /api/signals': () => scanner.signalsView(),
   'GET /api/follows': () => scanner.followedList(),
@@ -111,7 +86,6 @@ const routes = {
     return out;
   },
   'POST /api/follows/refresh': async (req) => scanner.refreshFollowed(await readBody(req)),
-  'POST /api/live/refresh': async () => { await scanner.refreshLive(); return { updatedAt: scanner.live.updatedAt }; },
 };
 
 async function handle(req, res) {
@@ -157,11 +131,11 @@ http.createServer(handle).listen(PORT, () => {
   console.log(`  ${scanner.analyses.size} wallets already analysed in ${scanner.dataDir}`);
 });
 
-// Keep finalists' positions fresh.
+// Keep positions of followed wallets and finalists fresh.
 const LIVE_MS = Number(process.env.HL_LIVE_MS || 120000);
 // While a search runs, only followed wallets are refreshed (they feed the Copy page); new fills arrive instantly via the stream.
 setInterval(() => { scanner.refreshLive(scanner.running ? Object.keys(scanner.follows) : null).catch((e) => console.error('live refresh:', e.message)); }, LIVE_MS);
 stream.start();
 if (scanner.analyses.size) scanner.refreshLive().catch(() => {});
-// First start with no data: find stock & ETF traders (the main goal); the all-asset scan is on the Finalists tab.
-if (process.env.HL_AUTOSCAN === '1' || (!scanner.analyses.size && process.env.HL_AUTOSCAN !== '0')) scanner.runStocksScan();
+// First start with no data: check the leaderboard for stock traders.
+if (process.env.HL_AUTOSCAN === '1' || (!scanner.analyses.size && process.env.HL_AUTOSCAN !== '0')) scanner.runStocksScan({ mode: 'leaderboard' });

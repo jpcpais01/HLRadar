@@ -3,17 +3,6 @@
 import { clamp, expectedMaxSharpe, psrFromMoments } from './stats.js';
 
 export const DEFAULT_CONFIG = {
-  // ---- Stage 0: leaderboard prefilter (cheap, runs on every wallet in the leaderboard) ----
-  universe: {
-    minAccountValue: 25000,
-    minAllTimeVolume: 10e6,
-    minAllTimePnl: 10000,
-    requirePositiveMonth: true,
-    maxMonthlyTurnover: 800, // month volume / account value; above this is market-making / HFT territory
-    deepScanCount: 600, // how many prefiltered wallets get the full (rate-limited) analysis
-    includeVaults: true, // vault leaders are literally small funds on HL
-    minVaultTvl: 100000,
-  },
   // ---- Deep scan ----
   scan: {
     lookbackDays: 180,
@@ -21,7 +10,7 @@ export const DEFAULT_CONFIG = {
     weightPerMinute: 1000, // HL allows 1200/min per IP
     counterpartyLookups: 3, // largest funding counterparties checked per wallet
   },
-  // ---- Hard gates ----
+  // ---- Hard gates: the base set. The Traders list ranks with stocksGates (below), derived from these. ----
   gates: {
     sample: { enabled: true, minTrades: 40, minActiveDays: 20 },
     longevity: { enabled: true, minDays: 60 },
@@ -29,7 +18,7 @@ export const DEFAULT_CONFIG = {
     style: { enabled: true, minMedianHoldHours: 0.25, maxMedianHoldHours: 168, maxTradesPerDay: 50, maxFillsPerDay: 400 },
     volume: { enabled: true, minVolume: 2e6, minMedianTradeNotional: 5000 },
     assetClass: { enabled: true, maxMemeShare: 0.35 },
-    // Off for the all-asset radar; on in the Traders tab's own gate set (stocksGates).
+    // Off in this base set; on in the Traders gate set (stocksGates).
     stocks: { enabled: false, minShare: 0.6, requireProfit: true, minTrades: 20 },
     // Stop orders: on real data most profitable HL wallets exit manually, so stop-order usage feeds the score by
     // default and the hard gate is on realized loss control. Raise minStopCoverage to require stop orders.
@@ -63,9 +52,9 @@ export const DEFAULT_CONFIG = {
       payoff: { minProfitFactor: 1.1 },
     },
   },
-  // Number of "trials" for multiple-testing correction. 0 = use number of wallets that passed the size/volume prefilter.
+  // Number of "trials" for multiple-testing correction. 0 = the number of stock traders in the search pool (min 1,000).
   nTrialsOverride: 0,
-  // ---- Stocks & ETFs discovery (Stocks tab). Most HIP-3 stock traders are not on the main leaderboard, so candidates
+  // ---- Stocks & ETFs discovery (Traders page). Most HIP-3 stock traders are not on the main leaderboard, so candidates
   // come from sampling live trades on the stock/ETF markets of every builder dex (xyz:NVDA, xyz:XYZ100, ...). ----
   stocksScan: { sampleMinutes: 20, minMarketVolume: 250000, maxCandidates: 400, minAccountValue: 10000, minAllTimePnl: 5000, maxMonthlyTurnover: 800, maxAgeHours: 24 },
   signals: { bigTradeUsd: 250000, bigTradeEquityPct: 0.25, freshHours: 48, clusterMinutes: 15, reanalyzeAfterHours: 24 },

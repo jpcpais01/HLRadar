@@ -9,29 +9,17 @@ So HL Radar never trusts a single number. A wallet has to pass a series of indep
 ## Pipeline
 
 ```
-~48k leaderboard wallets
-  └─ Stage 0  Universe prefilter (free; uses the leaderboard file)
+Stock traders (leaderboard sweep + live stock trades)
+  └─ Stage 0  Size / profit / turnover prefilter
        └─ Stage 1  Quick screen (cheap API calls: portfolio + positions)
             └─ Stage 2  Deep scan (fills, orders, transfers; ~800 API weight per wallet)
-                 └─ 16 hard gates  ──►  survivors ranked by skill score  ──►  top 25 finalists
-                                                                                   └─ Stage 3  live positions & fills → consensus + signals
+                 └─ hard gates  ──►  survivors ranked by skill score  ──►  Traders list (core + extended)
+                                                                                   └─ Stage 3  followed wallets: live fills & positions → Copy page
 ```
 
-### Stage 0: universe prefilter
+### Stage 0: finding candidates
 
-Applied to every leaderboard row:
-
-| Rule | Default | Why |
-|---|---|---|
-| Account value | ≥ $25k | Skin in the game; also makes positions worth copying |
-| All-time volume | ≥ $10M | Real activity |
-| All-time PnL | ≥ $10k | Must be a winner to be worth testing |
-| This month's PnL | > 0 | Still working now |
-| Monthly volume / equity | ≤ 800x | Above that is market-making / HFT, which is not copyable |
-
-The wallets that pass the **size and volume** rules (not the PnL rules) are counted as the number of **trials**, N. That is the population we implicitly searched, and it drives the luck correction below.
-
-The best 600 by a broad pre-score (return on capital, recent form, size) plus up to 30 profitable vaults are sent on. Vaults are included because they are literally small funds running on Hyperliquid.
+Candidates are stock traders found by the leaderboard sweep and by watching live trades on the stock markets (see "Stocks & ETFs" below), filtered on equity ≥ $10k, all-time PnL ≥ $5k and monthly volume ≤ 800x equity (above that is market-making / HFT, which is not copyable). The number of stock traders in the pool (min 1,000) is the number of **trials**, N: the population we implicitly searched, which drives the luck correction below.
 
 ### Stage 1: quick screen
 
@@ -70,7 +58,7 @@ Daily returns are **realized PnL net of fees ÷ account value at that time**, us
 |---|---|---|
 | Not a memecoin gambler | memecoins ≤ 35% of volume | Memecoin PnL is dominated by lottery-like jumps. Asset quality also feeds the score: indices, equities, commodities and FX score 1.0, BTC/ETH 0.9, large caps 0.65, alts 0.4, small caps 0.25, memes 0.1 |
 | Cuts losses ("Uses stops, sanely") | worst trade ≥ −15% of equity, worst 5% of trades ≥ −4% each; stop-order coverage optional (default 0) | For each trade covered by the order history we look for a trigger order on the exit side placed while it was open; on the losing side of entry it is a stop. "Sane" means 0.15% to 12% from entry and inside the liquidation distance (stop × leverage < 80%). On the first real scan most profitable wallets placed stop orders on under 10% of trades (they exit manually or with limit orders), so requiring stop orders removed almost everyone. Stop usage therefore feeds the score (12%), and the hard gate checks what actually matters, realized loss control. Raise `minStopCoverage` to make stop orders mandatory |
-| Trades stocks & ETFs (**off in the all-asset radar, on for Traders**) | 60%+ of volume in stocks/indices/ETFs, stocks PnL > 0, 20+ stock trades, median stock hold 15 min to 3 weeks | See "Stocks & ETFs" below |
+| Trades stocks & ETFs (**on for Traders**) | 60%+ of volume in stocks/indices/ETFs, stocks PnL > 0, 20+ stock trades, median stock hold 15 min to 3 weeks | See "Stocks & ETFs" below |
 | Funded by a large wallet (**off by default**) | a funding counterparty with ≥ $1M on HL | We check the HL balances of the biggest wallets that sent money in or received money out. Off by default because most money arrives via the Arbitrum bridge, which hides the original source; it still feeds the "professional" part of the score |
 
 #### Layer 3: skill vs luck
@@ -152,7 +140,7 @@ Hyperliquid's stock markets are builder-deployed (HIP-3) perps, named `dex:TICKE
 
 **Two buttons.** **Check leaderboard** runs only step 2 and then screens every wallet it found (`POST /api/stocks/scan {mode:'leaderboard'}`). **Watch 24 hours** runs everything and repeats sampling and screening (rounds of `sampleMinutes`) for 24 hours or until Stop (`{mode:'watch', hours:24}`). Every wallet that trades a stock while it runs gets caught, so leaving it on for 12-24h picks up position traders who only trade every few days.
 
-**Ranking.** Traders has its own complete gate set, `config.stocksGates`, separate from the all-asset radar's `config.gates` (no hidden overrides: what Settings shows is what ranks). Defaults are the radar's gates plus the stocks gate on, median holds up to 504h (3 weeks) in `style.maxMedianHoldHours` (the stock-trade hold must fit the same range), and the volume gate at $1M volume and $500 median trade (stock markets are young and thin, and you copy the decisions, not the size), and the luck test's number of trials is the number of stock traders in the pool (min 1,000) instead of the leaderboard count. Every analysed wallet is ranked this way, whatever found it, so stock-heavy wallets from the main scan show up too. Per wallet: stocks share of volume, stocks PnL (and its share of total PnL), stock trades, win rate, profit factor, median and p90 hold, top stock markets.
+**Ranking.** Traders rank with `config.stocksGates`, the complete gate set Settings edits (no hidden overrides: what Settings shows is what ranks). Defaults are the radar's gates plus the stocks gate on, median holds up to 504h (3 weeks) in `style.maxMedianHoldHours` (the stock-trade hold must fit the same range), and the volume gate at $1M volume and $500 median trade (stock markets are young and thin, and you copy the decisions, not the size), and the luck test's number of trials is the number of stock traders in the pool (min 1,000) instead of the leaderboard count. Every analysed wallet is ranked this way, whatever found it, so stock-heavy wallets from the main scan show up too. Per wallet: stocks share of volume, stocks PnL (and its share of total PnL), stock trades, win rate, profit factor, median and p90 hold, top stock markets.
 
 **First live run (30 Nov 2026).** 40 min of sampling saw 13,897 trades by 1,519 traders on 91 markets. 1,406 failed the quick screen (mostly all-time PnL under $5k or negative, equity under $10k, market-maker turnover), 113 were deep-scanned, and 1 core + 1 extended finalist survived. Most stock traders are either losing, market makers, or have too short a track record: `xyz` is young, and very active wallets only expose their latest 10k fills. Run Find stock traders a few times over a day or two to grow the pool; position traders who trade rarely only show up in longer samples.
 
@@ -162,17 +150,9 @@ Hyperliquid's stock markets are builder-deployed (HIP-3) perps, named `dex:TICKE
 
 One person running four wallets should not look like a four-trader consensus. Wallets are merged into one **entity** when they transfer money to each other, or share a funding wallet. Before linking through a shared funder, we download that funder's own transfers: if it paid more than 15 different wallets in the last 30 days it is an exchange, bridge or payment hub (one such address paid 800+ wallets in two weeks) and does not link anyone.
 
-## Consensus and signals
+## Copy page
 
-Computed from finalists' live positions, refreshed every 2 minutes:
-
-* **Bias / agreement**: skill-weighted share of holders on each side (−1 all short, +1 all long).
-* **Breadth**: share of total finalist skill-weight holding the asset.
-* **Size**: median position notional ÷ holder equity.
-* **Fresh**: share of holder weight that opened within the last 48h.
-* **Signal (0-100)**: `100 × |agreement| × √breadth × (0.6 + 0.4 × fresh) × min(1, size/0.5)^0.3`. It is 0 unless at least 2 independent traders hold the same side. ≥ 40 is labelled strong, ≥ 20 moderate.
-* **Clustered entries**: 2 or more independent finalists opening the same asset in the same direction within the window. This is the closest thing to a trade signal on the dashboard.
-* **Big trades**: grouped fills of at least $250k, or at least 25% of the wallet's equity.
+Shows the wallets you follow: their open stock positions, and every stock trade (opens, adds, closes, flips; fills grouped into trades), pushed live from Hyperliquid's websocket. **Where they agree** lists stocks that 2 or more independent followed traders hold on the same side, with their average entry, how far the price has moved since, and whether they got in within `signals.clusterMinutes` (15) of each other.
 
 ## Known limits
 

@@ -1,8 +1,8 @@
 # HL Radar
 
-Find Hyperliquid traders who look **skilled rather than lucky**, then watch what they hold together.
+Find Hyperliquid traders who trade **stocks, stock indices and ETFs** and look **skilled rather than lucky**, follow them, and see their trades live.
 
-HL Radar crawls Hyperliquid's public data (leaderboard, vaults, fills, orders, transfers, positions), pushes every candidate wallet through a stack of filters designed to separate real edge from survivorship and luck, and turns the survivors ("finalists") into a dashboard of consensus positions, clustered entries and big new trades.
+HL Radar finds stock traders on Hyperliquid's HIP-3 markets (leaderboard sweep plus live trades), pushes every candidate wallet through a stack of filters designed to separate real edge from survivorship and luck, and shows the trades and positions of the wallets you follow as they happen.
 
 It does not place trades.
 
@@ -14,17 +14,11 @@ Requires Node.js 18.17+ (no npm dependencies).
 npm start            # http://localhost:8787
 ```
 
-The focus is **stocks, stock indices (Nasdaq-100, S&P 500) and ETFs** on Hyperliquid's HIP-3 markets. On first start with an empty `data/` folder it starts the stock-trader finder automatically (same as the top bar's **Run scan**): about 12 min checking leaderboard wallets for money on the stock markets, 20 min watching live stock trades, then screening and deep-scanning what it found, within Hyperliquid's API rate limit (1200 weight/min per IP; we use 1000). Results appear in the Stocks & ETFs tab as wallets are analysed. Later runs skip wallets checked in the last 24h. The original all-asset leaderboard scan is still on the Finalists tab.
+On first start with an empty `data/` folder it runs **Check leaderboard** automatically: it checks leaderboard wallets for money on the stock markets, then screens and deep-scans the ones it found, within Hyperliquid's API rate limit (1200 weight/min per IP; we use 1000). Results appear on Traders as wallets are analysed. Later runs skip wallets checked recently.
 
-Other commands:
+`npm test` runs the unit and synthetic end-to-end tests.
 
-```bash
-npm run scan -- 100                 # headless scan of the top 100 candidates, prints funnel + finalists
-node server/cli.js reanalyze        # recompute all metrics from saved raw data (no network)
-npm test                            # unit + synthetic end-to-end tests
-```
-
-Environment variables: `PORT` (default 8787), `HL_DATA_DIR` (default `./data`), `HL_AUTOSCAN` (`1` always scan on start, `0` never), `HL_LIVE_MS` (finalist position refresh, default 120000). Behind an HTTPS proxy on Node 22+, set `NODE_USE_ENV_PROXY=1`.
+Environment variables: `PORT` (default 8787), `HL_DATA_DIR` (default `./data`), `HL_AUTOSCAN` (`1` always scan on start, `0` never), `HL_LIVE_MS` (position refresh of followed wallets and finalists, default 120000). Behind an HTTPS proxy on Node 22+, set `NODE_USE_ENV_PROXY=1`.
 
 ## The dashboard
 
@@ -35,14 +29,14 @@ Three pages. Explanations sit in hover tooltips (the small ? marks and column he
 | Page | What it shows |
 |---|---|
 | **Traders** (home) | A **Check a wallet** box: paste any address to download its full history and run every Traders check on it (opens the wallet view, about a minute; longer while a search runs). One list of wallets that mostly trade stocks, stock indices (Nasdaq-100, S&P 500) and ETFs and pass every check, each with a Follow button. Two search buttons (also on Settings): **Check leaderboard** checks every sizeable, profitable leaderboard wallet for stock trading and analyses those that trade stocks (1-2 h); **Watch 24 hours** does that, then watches every live stock trade for 24 h and analyses each new wallet it sees (finds traders who are not on the leaderboard or trade rarely). Stop ends either. "Almost made it" and "How these were picked" (the funnel) are closed fold-outs |
-| **Copy** | For the wallets you follow (saved in `data/follows.json`), stocks and ETFs only: what they hold now, their latest trades (30, or all), and the followed list. **Where they agree** switches to assets 2+ independent followed traders hold on the same side. **Live**: new fills of followed wallets are pushed from Hyperliquid's websocket (`userFills`) the moment they happen and appear at the top of the page within about a second, with the delay shown; positions re-read right after. HL streams at most 10 wallets per IP, so wallets past 10 are polled every 4 s. **Alerts on** adds a beep and a desktop notification per stock trade. **Update now** re-analyses followed wallets; positions also refresh every 2 min, even during a search |
-| **Settings** | The Traders checks in plain terms: a **stock share slider** (minimum % of trading volume in stocks/indices/ETFs, coins and commodities excluded), hold range, stock trades, track record, largest drop, leverage, account size, luck check. Changes re-rank instantly. Everything else (all gates, search settings, and the older all-asset crypto radar with its own gates) is under **Advanced**. The radar and the every-wallet list are at `#radar` and `#wallets` |
+| **Copy** | For the wallets you follow (saved in `data/follows.json`), stocks and ETFs only: what they hold now, their latest trades (30, or all), and the followed list. **Where they agree** switches to assets 2+ independent followed traders hold on the same side. **Live**: new fills of followed wallets are pushed from Hyperliquid's websocket (`userFills`) the moment they happen and appear at the top of the page within about a second, with the delay shown; positions re-read right after. HL streams at most 10 wallets per IP, so wallets past 10 are polled every 4 s. **Alerts on** adds a beep and a desktop notification per stock trade. **Update now** re-reads followed wallets' positions (seconds) and re-analyses those last analysed over a day ago; positions also refresh every 2 min, even during a search |
+| **Settings** | The Traders checks in plain terms: a **stock share slider** (minimum % of trading volume in stocks/indices/ETFs, coins and commodities excluded), hold range, stock trades, track record, largest drop, leverage, account size, luck check. Changes re-rank instantly. Everything else (all gates and the search settings) is under **Advanced**, plus **Unfollow all** |
 
 Click any wallet for its full profile: realized equity curve, monthly returns, each gate with its numbers, skill-score breakdown, asset mix, stop-loss stats, funding counterparties, open positions and recent trades.
 
 ## How the filtering works
 
-Short version: ~48k leaderboard wallets → size/volume/profit prefilter → cheap screen → deep scan → **16 hard gates** in three layers → survivors ranked by a skill score → up to 25 core + 100 extended finalists.
+Short version: stock traders found on the leaderboard and in live trades → size/profit/turnover prefilter → cheap screen → deep scan → **hard gates** in three layers (including the stocks gate) → survivors ranked by a skill score → up to 25 core + 100 extended finalists.
 
 1. **Data & style**: enough trades, ≥ 60 days of history, still active, intraday to few-day holding period (rejects market makers and HODLers), serious volume.
 2. **Your filters**: not a memecoin gambler (TradFi and majors rewarded), uses stop-losses at sane distances, optionally funded by large wallets.
