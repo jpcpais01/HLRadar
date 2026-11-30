@@ -72,10 +72,10 @@ const routes = {
     const relevant = rows.filter((r) => (r.metrics.stocks?.share ?? 0) >= minShow);
     return {
       nTrials: scanner.stocksTrials(),
-      universe: { fetchedAt: u.fetchedAt || null, markets: u.markets || [], sampledTrades: u.sampledTrades || 0, pool: (u.pool || []).length, lastSample: u.lastSample || null,
+      universe: { fetchedAt: u.fetchedAt || null, markets: u.markets || [], sampledTrades: u.sampledTrades || 0, pool: (u.pool || []).length, fromLeaderboard: (u.pool || []).filter((x) => x.lb).length, lastSample: u.lastSample || null,
         screenedOut: Object.values(u.screened || {}).filter((x) => !x.analysed).length },
       funnel: [
-        { id: 'pool', label: 'Stock traders seen in sampled trades', layer: 'Universe', remaining: (u.pool || []).length },
+        { id: 'pool', label: 'Stock traders found (live trades + leaderboard)', layer: 'Universe', remaining: (u.pool || []).length },
         { id: 'deep', label: 'Deep-scanned wallets (all sources)', layer: 'Universe', remaining: rows.length },
         ...funnel,
       ],
@@ -85,7 +85,7 @@ const routes = {
   },
   'POST /api/stocks/scan': async (req) => {
     const b = await readBody(req);
-    return scanner.runStocksScan({ sampleMinutes: b.sampleMinutes ?? scanner.config.stocksScan.sampleMinutes });
+    return scanner.runStocksScan({ sampleMinutes: b.sampleMinutes ?? scanner.config.stocksScan.sampleMinutes, watch: !!b.watch, leaderboard: b.leaderboard !== false });
   },
   'GET /api/consensus': () => scanner.consensusView(),
   'POST /api/scan/start': async (req) => {
@@ -152,4 +152,5 @@ http.createServer(handle).listen(PORT, () => {
 const LIVE_MS = Number(process.env.HL_LIVE_MS || 120000);
 setInterval(() => { if (!scanner.running) scanner.refreshLive().catch((e) => console.error('live refresh:', e.message)); }, LIVE_MS);
 if (scanner.analyses.size) scanner.refreshLive().catch(() => {});
-if (process.env.HL_AUTOSCAN === '1' || (!scanner.analyses.size && process.env.HL_AUTOSCAN !== '0')) scanner.runScan();
+// First start with no data: find stock & ETF traders (the main goal); the all-asset scan is on the Finalists tab.
+if (process.env.HL_AUTOSCAN === '1' || (!scanner.analyses.size && process.env.HL_AUTOSCAN !== '0')) scanner.runStocksScan();
