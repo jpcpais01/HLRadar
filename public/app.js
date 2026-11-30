@@ -611,6 +611,10 @@ async function renderFilters() {
       <span>Following <b id="nfollow">${FOLLOWS.size}</b> wallet${FOLLOWS.size === 1 ? '' : 's'}</span>
       <button class="btn" id="unfall" ${FOLLOWS.size ? '' : 'disabled'} title="Stops following every wallet. Copy will be empty until you follow some again.">Unfollow all</button>
     </div>
+    <div class="card plain" style="margin-top:16px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+      <span>Stored data <span id="resetmsg" class="muted" style="font-size:13px"></span></span>
+      <button class="btn" id="wipe" title="Deletes every found and analysed wallet, the search pool and all caches. Keeps the wallets you follow (and their analyses), your settings and your AWS key.">Delete all data</button>
+    </div>
 
     <div class="card plain" style="margin-top:16px">
       <h3 style="margin-top:0">Import from Hyperliquid's archive ${tip("Downloads every fill of the last days from Hyperliquid's S3 archive, keeps each wallet that traded a stock market, then checks each one like any other search. Uses your own AWS access key, which pays the download (about 0.9 GB a day; AWS gives 100 GB a month free). The key stays on this computer.")}</h3>
@@ -708,6 +712,15 @@ async function renderFilters() {
     } catch (err) { s3err(err); }
     await refreshStatus();
     paintSearch();
+  };
+  $('#wipe').onclick = async (e) => {
+    const b = e.currentTarget;
+    if (!b.dataset.armed) { b.dataset.armed = '1'; b.textContent = 'Click again to delete'; b.classList.add('danger'); setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = 'Delete all data'; b.classList.remove('danger'); } }, 4000); return; }
+    b.disabled = true;
+    const r = await api('/api/data/reset', { method: 'POST' }).catch((err) => ({ ok: false, reason: err.message }));
+    await loadAll();
+    renderFilters();
+    $('#resetmsg').innerHTML = r.ok ? `· deleted ${(r.bytes / 1e6).toFixed(0)} MB, kept ${r.kept} followed` : `<span class="neg">${esc(r.reason)}</span>`;
   };
   $('#reset').onclick = async () => { CONFIG = await api('/api/config/reset', { method: 'POST' }); renderFilters(); loadAll(); };
   bindSearch(el);

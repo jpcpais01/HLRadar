@@ -58,6 +58,36 @@ export class Scanner {
     return this.config;
   }
 
+  // Stop button: every loop checks stopRequested; an archive download in flight is cut off at once.
+  stop() {
+    this.stopRequested = true;
+    this.abort?.abort();
+    if (this.running) this.progress.phase = 'Stopping…';
+    return { stopping: true };
+  }
+
+  // Deletes everything the searches built up (pool, analyses, raw downloads, API and price caches, funders) and
+  // keeps the followed wallets with their own analyses, plus settings and the AWS key.
+  resetData() {
+    if (this.running) return { ok: false, reason: 'a search or update is running: stop it first' };
+    const keep = new Set(Object.keys(this.follows));
+    const bytesIn = (dir) => { let n = 0; for (const f of fs.readdirSync(dir, { withFileTypes: true })) { const p = path.join(dir, f.name); n += f.isDirectory() ? bytesIn(p) : fs.statSync(p).size; } return n; };
+    let files = 0, bytes = 0;
+    const rm = (p) => { try { const st = fs.statSync(p); bytes += st.isDirectory() ? bytesIn(p) : st.size; files++; fs.rmSync(p, { recursive: true, force: true }); } catch { /* already gone */ } };
+    for (const dir of [this.walletDir, this.rawDir]) {
+      for (const f of fs.readdirSync(dir)) if (!keep.has(f.split('.')[0].toLowerCase())) rm(path.join(dir, f));
+    }
+    for (const name of ['cache', 'prices', 'stocks.json', 'funders.json', 'universe.json']) rm(path.join(this.dataDir, name));
+    for (const a of [...this.analyses.keys()]) if (!keep.has(a)) this.analyses.delete(a);
+    this.stocksUniverse = { screened: {} };
+    this.funders = {};
+    this.hl.cacheDir && fs.mkdirSync(this.hl.cacheDir, { recursive: true });
+    this.prices = new PriceStore({ hl: this.hl, dir: path.join(this.dataDir, 'prices') });
+    this.computeEntities();
+    this.progress = { phase: 'idle', done: 0, total: 0, current: null, errors: [], startedAt: null };
+    return { ok: true, files, bytes, kept: this.analyses.size };
+  }
+
   // Luck benchmark: how many wallets the search compared, i.e. every stock trader in the pool (min 1,000).
   nTrials() {
     return this.config.nTrialsOverride || Math.max(1000, this.stocksUniverse?.pool?.length || 0);
@@ -574,6 +604,7 @@ export class Scanner {
     if (!p.files.length) return { started: false, reason: 'no fill files found in the archive' };
     this.running = true;
     this.stopRequested = false;
+    this.abort = new AbortController();
     this.progress = { phase: `Downloading ${p.files.length} hourly files (${p.gb.toFixed(1)} GB)`, job: 'stocks', mode: 's3', done: 0, total: p.files.length, current: null, errors: [], startedAt: Date.now(), bytes: 0, traders: 0 };
     (async () => {
       try {
@@ -585,11 +616,11 @@ export class Scanner {
         for (const f of p.files) {
           if (this.stopRequested) break;
           this.progress.current = f.key;
-          try { fills += scanFile(await s3.get(f.key), agg); } catch (e) { this.progress.errors.push(`${f.key}: ${e.message}`); }
+          try { fills += scanFile(await s3.get(f.key, { signal: this.abort.signal }), agg); } catch (e) { if (!this.stopRequested) this.progress.errors.push(`${f.key}: ${e.message}`); }
           this.progress.done++;
           this.progress.bytes += f.size;
           this.progress.traders = agg.size;
-          this.progress.phase = `Downloading hourly files: ${(this.progress.bytes / 1e9).toFixed(1)} of ${p.gb.toFixed(1)} GB, ${agg.size.toLocaleString()} stock traders so far`;
+          if (!this.stopRequested) this.progress.phase = `Downloading hourly files: ${(this.progress.bytes / 1e9).toFixed(1)} of ${p.gb.toFixed(1)} GB, ${agg.size.toLocaleString()} stock traders so far`;
         }
         this.addToPool([...agg.values()].map((w) => ({ ...w, s3: true })));
         this.stocksUniverse.lastS3 = { at: Date.now(), days: p.days, files: this.progress.done, bytes: this.progress.bytes, fills, traders: agg.size };

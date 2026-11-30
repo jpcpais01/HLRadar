@@ -30,14 +30,14 @@ const amzNow = () => new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d
 
 // One signed GET/HEAD to any AWS endpoint. Throws an Error with code, status, method, url, region and request id,
 // so the dashboard can show exactly which call AWS refused.
-export async function awsCall({ host, region, service, path = '/', query = {}, method = 'GET', headers: extra = {}, keyId, secret }) {
+export async function awsCall({ host, region, service, path = '/', query = {}, method = 'GET', headers: extra = {}, keyId, secret, signal }) {
   const payloadHash = sha256('');
   const headers = { host, 'x-amz-date': amzNow(), ...(service === 's3' ? { 'x-amz-content-sha256': payloadHash } : {}), ...extra };
   const authorization = signV4({ method, path, query, headers, payloadHash, region, service, keyId, secret });
   const qs = Object.keys(query).sort().map((k) => `${enc(k)}=${enc(String(query[k]))}`).join('&');
   const url = `https://${host}${path.split('/').map(enc).join('/')}${qs ? `?${qs}` : ''}`;
   const { host: _h, ...send } = headers;
-  const res = await fetch(url, { method, headers: { ...send, authorization } });
+  const res = await fetch(url, { method, headers: { ...send, authorization }, signal });
   if (res.ok) return res;
   const body = method === 'HEAD' ? '' : await res.text().catch(() => '');
   const code = body.match(/<Code>([^<]+)/)?.[1] || (res.status === 403 ? 'AccessDenied' : res.status === 404 ? 'NotFound' : String(res.status));
@@ -59,12 +59,12 @@ export class S3 {
   }
 
   // Every S3 call carries x-amz-request-payer: requester (signed), as requester-pays buckets demand.
-  async request(path, query = {}, { region = this.region, retry = true, method = 'GET', headers = {} } = {}) {
+  async request(path, query = {}, { region = this.region, retry = true, method = 'GET', headers = {}, signal } = {}) {
     try {
-      return await awsCall({ host: `${this.bucket}.s3.${region}.amazonaws.com`, region, service: 's3', path, query, method, headers: { 'x-amz-request-payer': 'requester', ...headers }, keyId: this.keyId, secret: this.secret });
+      return await awsCall({ host: `${this.bucket}.s3.${region}.amazonaws.com`, region, service: 's3', path, query, method, headers: { 'x-amz-request-payer': 'requester', ...headers }, keyId: this.keyId, secret: this.secret, signal });
     } catch (e) {
       // Wrong region: S3 says which one to use.
-      if (retry && e.bucketRegion && e.bucketRegion !== region) { this.region = e.bucketRegion; return this.request(path, query, { region: e.bucketRegion, retry: false, method, headers }); }
+      if (retry && e.bucketRegion && e.bucketRegion !== region) { this.region = e.bucketRegion; return this.request(path, query, { region: e.bucketRegion, retry: false, method, headers, signal }); }
       throw e;
     }
   }
@@ -103,8 +103,8 @@ export class S3 {
     return Buffer.from(await res.arrayBuffer());
   }
 
-  async get(key) {
-    const res = await this.request(`/${key}`);
+  async get(key, { signal } = {}) {
+    const res = await this.request(`/${key}`, {}, { signal });
     return Buffer.from(await res.arrayBuffer());
   }
 }
