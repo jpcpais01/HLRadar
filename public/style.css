@@ -228,3 +228,13 @@ details.fold details.fold > summary { font-size: 15px; }
   font: 500 10px/1 var(--mono); color: var(--muted); vertical-align: middle; cursor: help; margin-left: 4px; -webkit-text-fill-color: var(--muted); }
 .tip:hover { color: var(--ink); border-color: var(--ink-2); -webkit-text-fill-color: var(--ink); }
 .page-head h1 .tip { position: relative; top: -4px; }
+/* live feed on Copy */
+.livedot { width: 9px; height: 9px; border-radius: 50%; background: var(--faint); flex: none; cursor: help; }
+.livedot.on { background: var(--teal); box-shadow: 0 0 10px var(--teal); animation: pulse 2s infinite; }
+@keyframes pulse { 50% { opacity: .45; } }
+.btn.on { color: var(--teal); border-color: rgba(76, 242, 196, .45); }
+.livefills { display: flex; flex-direction: column; gap: 4px; margin: -8px 0 18px; }
+.livefills:empty { display: none; }
+.lf { display: flex; gap: 14px; align-items: baseline; padding: 6px 12px; border-radius: 10px; border: 1px solid var(--line); font-size: 13px; }
+.lf.flash { animation: flash 3s ease-out; }
+@keyframes flash { 0% { background: rgba(76, 242, 196, .18); border-color: rgba(76, 242, 196, .6); } 100% { background: transparent; } }
