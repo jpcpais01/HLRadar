@@ -154,7 +154,7 @@ One person running four wallets should not look like a four-trader consensus. Wa
 
 ## Copy page
 
-Shows the wallets you follow: their open stock positions, and every stock trade (opens, adds, closes, flips; fills grouped into trades), pushed live from Hyperliquid's websocket. **Where they agree** lists stocks that 2 or more independent followed traders hold on the same side, with their average entry, how far the price has moved since, and whether they got in within `signals.clusterMinutes` (15) of each other.
+One page, "What to copy": the open stock positions of the wallets you follow (newest first, leftovers under $100 or 0.5% of the wallet hidden), then every stock trade in plain words (Opened, Added to, Trimmed, Closed, Flipped to; fills of one trade joined), pushed live from Hyperliquid's websocket. The strategy is to copy every trade of each followed wallet, so there is no consensus view.
 
 ## Known limits
 

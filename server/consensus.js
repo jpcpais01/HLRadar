@@ -93,7 +93,8 @@ export function tradeEvents(fillsByAddress, finalistInfo, cfg = {}) {
       if (!cur || cur.key !== key || f.time - cur.lastTime > 30 * 60e3) {
         flush();
         cur = { key, address, entity: info.entity || address, score: info.score, coin: f.coin, cls: classify(f.coin), kind, side: posSide,
-          time: f.time, lastTime: f.time, notional: 0, qty: 0, pnl: 0, fills: 0, flip: f.dir.includes('>') };
+          time: f.time, lastTime: f.time, notional: 0, qty: 0, pnl: 0, fills: 0, flip: f.dir.includes('>'),
+          startPos: f.startPosition != null ? num(f.startPosition) : null };
       }
       const n = num(f.px) * num(f.sz);
       cur.notional += n;
@@ -101,6 +102,8 @@ export function tradeEvents(fillsByAddress, finalistInfo, cfg = {}) {
       cur.pnl += num(f.closedPnl);
       cur.fills++;
       cur.lastTime = f.time;
+      // Position size after this fill (signed): tells an open from an add and a full close from a trim.
+      cur.endPos = f.startPosition != null ? num(f.startPosition) + (f.side === 'B' ? 1 : -1) * num(f.sz) : null;
       cur.avgPx = cur.notional / cur.qty;
     }
     flush();
