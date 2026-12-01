@@ -50,3 +50,30 @@ test('Stop cuts off an archive download in flight', async () => {
   assert.equal(s.stopRequested, true);
   fs.rmSync(s.dataDir, { recursive: true, force: true });
 });
+
+test('archive check: one running count across batches, failed wallets are not retried forever, and it resumes', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hlr-'));
+  const s = new Scanner({ dataDir: dir });
+  const addr = (i) => '0x' + String(i).padStart(40, '0');
+  s.stocksUniverse = { screened: {}, pool: Array.from({ length: 7 }, (_, i) => ({ address: addr(i), n: 1, ntl: 100 - i, coins: {}, lastSeen: 0, s3: true })) };
+  s.config.stocksScan.maxCandidates = 3; // forces three batches
+  s.checkFunders = async () => {};
+  s.computeEntities = () => {};
+  s.stocksRanking = () => ({ finalists: [] });
+  let calls = 0;
+  s.quickScreen = async (u) => {
+    calls++;
+    const i = Number(u.address.slice(-1));
+    if (i < 2) throw new Error('HL said no');
+    return i < 5 ? { pass: false, reasons: ['equity'] } : { pass: true };
+  };
+  s.analyzeWallet = async (a) => ({ metrics: { address: a, stocks: { share: 1 } } });
+  assert.equal(s.archiveTodo().length, 7);
+  s.progress = { errors: [] };
+  await s.checkArchiveWallets(24);
+  assert.equal(calls, 7); // each wallet once, errors included
+  assert.deepEqual(s.progress.check, { total: 7, done: 7, out: 3, deep: 2, passed: 0 });
+  assert.equal(s.archiveTodo().length, 0);
+  assert.equal((await s.resumeArchive()).started, false);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

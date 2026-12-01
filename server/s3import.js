@@ -101,7 +101,8 @@ const isStockCoin = (coin) => {
 };
 
 // Adds every stock fill in one .lz4 file to `agg` (Map address -> {n, ntl, coins, lastSeen}). Returns stock fills seen.
-export function scanFile(buf, agg) {
+// stockCoins: the markets Hyperliquid lists as stocks/ETFs right now; without it, the asset classifier decides.
+export function scanFile(buf, agg, stockCoins = null) {
   let tail = '';
   let fills = 0;
   const text = new StringDecoder('utf8'); // a character can straddle two blocks
@@ -113,7 +114,7 @@ export function scanFile(buf, agg) {
     for (const ev of events) {
       const [user, f] = ev;
       if (!f || typeof user !== 'string') continue;
-      if (!isStockCoin(f.coin)) continue;
+      if (!(stockCoins?.has(f.coin) || isStockCoin(f.coin))) continue;
       fills++;
       const a = user.toLowerCase();
       const ntl = Number(f.px) * Number(f.sz);

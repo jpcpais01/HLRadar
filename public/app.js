@@ -396,8 +396,9 @@ function searchInner(id) {
   const busy = STATUS?.running;
   const p = STATUS?.progress;
   if (busy && p.job === 'stocks') {
-    const what = p.mode === 's3' ? (p.done < p.total ? `Downloading archive, ${((p.bytes || 0) / 1e9).toFixed(1)} GB, ${(p.traders || 0).toLocaleString()} traders` : 'Checking archive wallets') : p.mode === 'leaderboard' ? 'Checking leaderboard' : p.until ? `Watching, ${Math.max(0, (p.until - Date.now()) / 3600e3).toFixed(1)}h left` : 'Searching';
-    return `<span class="muted" title="${esc(p.phase)} ${p.done}/${p.total}">${what} · ${p.done}/${p.total}</span><button class="btn" data-stop>Stop</button>`;
+    const ck = p.check;
+    const what = p.mode === 's3' ? (p.stage === 'download' ? `Downloading archive, ${((p.bytes || 0) / 1e9).toFixed(1)} GB, ${(p.traders || 0).toLocaleString()} stock traders` : ck ? `Checking archive wallets ${ck.done.toLocaleString()}/${ck.total.toLocaleString()} · ${ck.out.toLocaleString()} out at quick check · ${ck.deep.toLocaleString()} deep-checked · ${ck.passed} passed` : 'Checking archive wallets') : p.mode === 'leaderboard' ? 'Checking leaderboard' : p.until ? `Watching, ${Math.max(0, (p.until - Date.now()) / 3600e3).toFixed(1)}h left` : 'Searching';
+    return `<span class="muted" title="${esc(p.phase)}">${what}${ck ? '' : ` · ${p.done}/${p.total}`}</span><button class="btn" data-stop>Stop</button>`;
   }
   return `<button class="btn" data-find="${id}" data-kind="leaderboard" ${busy ? 'disabled' : ''} title="Checks every sizeable, profitable leaderboard wallet for stock trading, then analyses the ones that trade stocks. About 1 to 2 hours.">Check leaderboard</button>
     <button class="btn primary" data-find="${id}" data-kind="watch" ${busy ? 'disabled' : ''} title="Checks the leaderboard, then watches every live stock trade for 24 hours and analyses each new wallet it sees. Finds traders who are not on the leaderboard or trade only now and then.">Watch 24 hours</button><span class="muted" data-smsg="${id}" style="font-size:12px"></span>`;
@@ -498,11 +499,12 @@ const PLAIN = [
 ];
 const LUCK = [['Strict', 0.5], ['Normal', 0.3], ['Loose', 0.15]];
 
-let S3SAVED = null, S3LAST = '', S3DETAIL = '';
+let S3SAVED = null, S3LAST = '', S3DETAIL = '', S3LEFT = 0;
 // AWS's own words for a refused call: code, message, the request and region, and AWS's request id.
 const awsBox = (a) => !a ? '' : `<div class="mono">${esc(a.code)} (HTTP ${a.status}): ${esc(a.message)}</div><div class="mono muted">${esc(a.method)} ${esc(a.url)} · region ${esc(a.region)}${a.requestId ? ` · request id ${esc(a.requestId)}` : ''}</div>`;
 async function renderFilters() {
   if (S3SAVED === null) S3SAVED = (await api('/api/s3/creds').catch(() => ({}))).keyId || '';
+  S3LEFT = STATUS?.running ? 0 : (await api('/api/s3/pending').catch(() => ({}))).left || 0;
   const el = $('#tab-filters');
   const sg = CONFIG.stocksGates;
   const plainKeys = new Set(PLAIN.filter((p) => p.g).map((p) => `${p.g}.${p.k}`).concat('luck.minDeflatedSharpe'));
@@ -548,6 +550,7 @@ async function renderFilters() {
         <button class="btn" id="s3test" title="Three tiny calls (well under a cent): who the key belongs to, listing yesterday's folder, and reading 1 KB of one file. Shows exactly where AWS says no.">Test key</button>
         <button class="btn" id="s3est" title="Lists the files only (costs a fraction of a cent). Shows the download size and price.">Estimate</button>
         <button class="btn primary" id="s3go" disabled title="Downloads the files and adds every stock trader to the search.">Download and check</button>
+        <button class="btn" id="s3cont" ${S3LEFT ? '' : 'hidden'} title="Checks the archive wallets an earlier run didn't get to. No new download.">Continue checking ${S3LEFT.toLocaleString()} left</button>
         <span id="s3msg" class="muted" style="font-size:13px">${S3LAST}</span>
       </div>
       <div id="s3detail" class="s3detail">${S3DETAIL}</div>
@@ -624,6 +627,15 @@ async function renderFilters() {
       $('#s3go').disabled = !r.files || !!STATUS?.running;
     } catch (err) { s3err(err); }
     b.disabled = false;
+  };
+  $('#s3cont').onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const r = await api('/api/s3/continue', { method: 'POST' });
+      s3msg(r.started ? 'Checking. Progress shows at the top.' : `<span class="neg">${esc(r.reason)}</span>`);
+    } catch (err) { s3err(err); }
+    await refreshStatus();
+    paintSearch();
   };
   $('#s3go').onclick = async (e) => {
     e.currentTarget.disabled = true;
