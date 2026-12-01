@@ -229,9 +229,37 @@ function stocksOnly(c) {
     clusters: c.clusters.filter((g) => isStockCls(g.cls ?? g.events?.[0]?.cls)), positions };
 }
 
+// Joins the separate fills of one trade: same wallet, asset, side and action, each fill within JOIN_MIN minutes of
+// the previous one, with no other trade by that wallet on that asset in between. Size and P&L add up; the price is
+// the size-weighted average; the time is the first fill.
+const JOIN_MIN = 15;
+function joinTrades(events) {
+  const out = [];
+  const last = new Map(); // wallet|coin -> its latest joined trade
+  for (const e of [...events].sort((a, b) => a.time - b.time)) {
+    const k = `${e.address}|${e.coin}`;
+    const g = last.get(k);
+    if (g && g.kind === e.kind && g.side === e.side && !e.flip && e.time - g.lastTime <= JOIN_MIN * 60e3) {
+      const qty = (x) => (x.avgPx ? x.notional / x.avgPx : 0);
+      const q = qty(g) + qty(e);
+      g.notional += e.notional;
+      g.avgPx = q ? g.notional / q : g.avgPx;
+      g.equityPct = (g.equityPct || 0) + (e.equityPct || 0);
+      if (e.pnl != null) g.pnl = (g.pnl || 0) + e.pnl;
+      g.lastTime = e.time;
+      g.fills.push(e);
+      continue;
+    }
+    const n = { ...e, lastTime: e.time, fills: [e] };
+    out.push(n);
+    last.set(k, n);
+  }
+  return out;
+}
+
 function renderCopy(el, c, head) {
   const holding = (addr, coin, side) => (c.positions[addr] || []).some((p) => p.coin === coin && p.side === side);
-  const ev = c.events;
+  const ev = joinTrades(c.events);
   const allPos = Object.entries(c.positions).flatMap(([address, ps]) => ps.map((p) => ({ ...p, address, equity: c.followed.find((w) => w.address === address)?.accountValue })));
   const opens = ev.filter((e) => e.kind === 'open').length;
   el.innerHTML = `${head}
@@ -259,7 +287,7 @@ function renderCopy(el, c, head) {
       { key: 'time', label: 'When', l: true, fmt: (e) => `${when(e.time)} <span class="muted">${ago(e.time)}</span>` },
       { key: 'address', label: 'Wallet', l: true, fmt: (e) => `${star(e.address)} ${walletLink(e.address)}` },
       { key: 'coin', label: 'Asset', l: true, fmt: (e) => `<b>${coinName(e.coin)}</b>` },
-      { key: 'kind', label: 'Action', fmt: (e) => `${e.kind === 'open' ? (e.flip ? 'Flip to' : 'Open/add') : 'Close'} ${sideChip(e.side)}` },
+      { key: 'kind', label: 'Action', fmt: (e) => `${e.kind === 'open' ? (e.flip ? 'Flip to' : 'Open/add') : 'Close'} ${sideChip(e.side)}${e.fills.length > 1 ? ` <span class="muted" title="${e.fills.length} separate trades joined, ${when(e.time)} to ${when(e.lastTime)}: ${e.fills.map((f) => usd(f.notional)).join(', ')}">×${e.fills.length}</span>` : ''}` },
       { key: 'notional', label: 'Size', fmt: (e) => usd(e.notional) },
       { key: 'equityPct', label: '% equity', fmt: (e) => pct(e.equityPct, 0) },
       { key: 'avgPx', label: 'Avg px', fmt: (e) => f2(e.avgPx, 4) },
