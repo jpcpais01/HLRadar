@@ -151,7 +151,7 @@ const bindWalletLinks = (el) => el.querySelectorAll('[data-w]').forEach((x) => x
 const when = (t) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 // ---------- Copy page: what the followed wallets hold now, and their latest moves ----------
-let COPY_FILTER = { wallet: '', minUsd: 0 };
+let COPY_FILTER = { wallet: '', minUsd: 0, kind: '' };
 // Stocks & ETFs only: hides every crypto / commodity position and trade in both Copy views.
 const SIG_STOCKS = true;
 const isStockCls = (cls) => cls === 'index' || cls === 'equity';
@@ -221,6 +221,7 @@ function renderCopy(el, c, head) {
     <div class="card" id="cpos"></div>
     <h2>Latest moves ${tip(`Every stock and ETF trade they made in the last ${c.freshHours}h. Pieces of one trade (same wallet, asset and side, minutes apart) are joined into one row.`)}</h2>
     <div class="filters">
+      <div class="seg" role="tablist" id="ckind">${[['', 'All'], ['open', 'Opens'], ['close', 'Closes']].map(([k, n]) => `<button data-kind="${k}" class="${COPY_FILTER.kind === k ? 'active' : ''}" title="${{ '': 'Every move', open: 'Opened or added to (flips too: they open the other side)', close: 'Trimmed or closed (flips too: they close the old side)' }[k]}">${n}</button>`).join('')}</div>
       <select id="cwallet"><option value="">All wallets</option>${c.followed.map((w) => `<option value="${w.address}" ${COPY_FILTER.wallet === w.address ? 'selected' : ''}>${short(w.address)}${w.name ? ` ${esc(w.name)}` : ''}</option>`).join('')}</select>
       <label class="muted" title="Hide trades smaller than this">min $ <input id="cmin" type="number" step="1000" value="${COPY_FILTER.minUsd || ''}" placeholder="0" class="inp" style="width:110px"/></label>
     </div>
@@ -238,7 +239,8 @@ function renderCopy(el, c, head) {
   ], { sortKey: 'opened', onClick: (p) => openWallet(p.address), empty: 'The wallets you follow hold no stocks or ETFs right now.' });
   let showAll = false;
   const draw = () => {
-    const all = ev.filter((e) => (!COPY_FILTER.wallet || e.address === COPY_FILTER.wallet) && e.notional >= (COPY_FILTER.minUsd || 0));
+    const kindOk = (e) => !COPY_FILTER.kind || e.kind === COPY_FILTER.kind || (e.flip && e.kind === 'open');
+    const all = ev.filter((e) => kindOk(e) && (!COPY_FILTER.wallet || e.address === COPY_FILTER.wallet) && e.notional >= (COPY_FILTER.minUsd || 0));
     const rows = showAll ? all : [...all].sort((a, b) => b.time - a.time).slice(0, 30);
     $('#cmore').innerHTML = all.length > 30 ? `<button class="btn sm" id="cmorebtn">${showAll ? 'Show latest 30' : `Show all ${all.length}`}</button>` : '';
     $('#cmorebtn')?.addEventListener('click', () => { showAll = !showAll; draw(); });
@@ -257,6 +259,11 @@ function renderCopy(el, c, head) {
   };
   draw();
   $('#cwallet').onchange = (e) => { COPY_FILTER.wallet = e.target.value; draw(); };
+  el.querySelectorAll('#ckind [data-kind]').forEach((b) => b.onclick = () => {
+    COPY_FILTER.kind = b.dataset.kind;
+    el.querySelectorAll('#ckind [data-kind]').forEach((x) => x.classList.toggle('active', x === b));
+    draw();
+  });
   $('#cmin').oninput = (e) => { COPY_FILTER.minUsd = Number(e.target.value) || 0; draw(); };
 }
 
