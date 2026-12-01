@@ -445,9 +445,10 @@ async function renderStocks(st) {
   let lastLayer = null;
   const sg = CONFIG.stocksGates;
   const stillIn = (id) => s.funnel.find((f) => f.id === id)?.remaining ?? 0;
-  // One list: core first, then extended, each by skill score.
-  const list = [...s.finalists].sort((a, b) => (a.tier === b.tier ? b.score - a.score : a.tier === 'core' ? -1 : 1));
-  const others = s.rows.filter((r) => !r.tier && (r.stocks?.share ?? 0) >= Math.max(0.4, sg.stocks.minShare - 0.2) && r.failed.length <= 2);
+  // The list holds only wallets that pass every check. The "extended" tier (misses a check but passes a looser
+  // version of it) goes to Almost made it, with everyone else who misses 1 or 2.
+  const list = s.finalists.filter((r) => r.tier === 'core');
+  const others = s.rows.filter((r) => r.tier !== 'core' && (r.tier === 'extended' || ((r.stocks?.share ?? 0) >= Math.max(0.4, sg.stocks.minShare - 0.2) && r.failed.length <= 2)));
   const typed = $('#chkaddr')?.value || '', msg = $('#chkmsg')?.textContent || ''; // survive the periodic refresh
   el.innerHTML = `${pageHead({ label: 'traders', title: 'Stock traders <em>to copy</em>',
       lede: `Hyperliquid wallets that put at least ${pct(sg.stocks.minShare, 0)} of their trading into stocks, indices and ETFs, hold ${hold(sg.style.minMedianHoldHours)} to ${hold(sg.style.maxMedianHoldHours)}, and pass every skill check. Follow the ones you like; their trades show up in Copy.`,
@@ -590,7 +591,8 @@ async function renderFilters() {
     $('#savemsg').textContent = 'Saving…';
     CONFIG = await api('/api/config', { method: 'POST', body: JSON.stringify(over) });
     const st = await api('/api/stocks');
-    $('#savemsg').innerHTML = `Saved. <b>${st.finalists.length}</b> trader${st.finalists.length === 1 ? '' : 's'} pass now (<a href="#stocks">see the list</a>).`;
+    const passing = st.finalists.filter((r) => r.tier === 'core').length;
+    $('#savemsg').innerHTML = `Saved. <b>${passing}</b> trader${passing === 1 ? '' : 's'} pass now (<a href="#stocks">see the list</a>).`;
     renderStocks(st);
   };
   el.querySelectorAll('input, select').forEach((i) => { if (!i.dataset.watch) i.addEventListener('change', save); });
