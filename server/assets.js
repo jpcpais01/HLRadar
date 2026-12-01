@@ -44,6 +44,9 @@ export function setMeta(universe) {
   for (const a of universe || []) maxLevByCoin.set(a.name, a.maxLeverage);
 }
 
+// HIP-3 dexes that list crypto perps, not stocks (e.g. hyna:LIT, hyna:XPL).
+const CRYPTO_DEXES = new Set(['hyna']);
+
 export function classify(coin) {
   if (!coin) return 'alt';
   if (coin.startsWith('@')) return 'alt'; // spot pair ids, shouldn't appear in perp fills
@@ -53,7 +56,7 @@ export function classify(coin) {
   if (INDEX.has(name)) return 'index';
   if (COMMODITY.has(name)) return 'commodity';
   if (FX.has(name)) return 'fx';
-  if (dex) {
+  if (dex && !CRYPTO_DEXES.has(dex) && name !== 'USDE') {
     // HIP-3 dexes: anything not crypto-named is a stock/pre-IPO style market.
     if (MAJOR.has(name)) return 'major';
     if (MEME.has(raw) || MEME.has(name)) return 'meme';

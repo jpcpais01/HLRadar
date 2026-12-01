@@ -505,31 +505,45 @@ export class Scanner {
       const old = pool.get(u.address);
       pool.set(u.address, old ? { ...old, ...u, n: old.n + u.n, ntl: old.ntl + u.ntl, coins: { ...old.coins, ...u.coins }, lastSeen: Math.max(old.lastSeen, u.lastSeen), lb: old.lb || u.lb, s3: old.s3 || u.s3 } : u);
     }
-    this.stocksUniverse.pool = [...pool.values()].sort((a, b) => (b.lb ? 1 : 0) - (a.lb ? 1 : 0) || b.ntl - a.ntl).slice(0, 50000);
+    this.stocksUniverse.pool = [...pool.values()].sort((a, b) => (b.lb ? 1 : 0) - (a.lb ? 1 : 0) || b.ntl - a.ntl).slice(0, 150000);
   }
 
   // only: limit to some pool entries (e.g. the leaderboard sweep's). Returns how many wallets were screened.
-  async screenStockPool(maxAgeHours, { only = null } = {}) {
+  async screenStockPool(maxAgeHours, { only = null, tally = null } = {}) {
+    let n = 0;
     const s = this.config.stocksScan;
     const screened = (this.stocksUniverse.screened ||= {});
     const fresh = (t) => t && Date.now() - t < maxAgeHours * 3600e3;
     const todo = this.stocksUniverse.pool.filter((u) => (!only || only(u)) && !fresh(screened[u.address]?.at) && !fresh(this.analyses.get(u.address)?.scannedAt)).slice(0, s.maxCandidates);
-    this.progress = { ...this.progress, phase: 'Screening stock traders', total: todo.length, done: 0, screenedOut: 0 };
+    const ck = this.progress.check; // run-wide counts (archive check), else per-batch
+    if (!ck) this.progress = { ...this.progress, phase: 'Screening stock traders', total: todo.length, done: 0, screenedOut: 0 };
+    const note = () => {
+      if (!ck) return;
+      this.progress.done = ck.done;
+      this.progress.phase = `Checking archive wallets: ${ck.done.toLocaleString()} of ${ck.total.toLocaleString()} · ${ck.out.toLocaleString()} out at the quick check · ${ck.deep.toLocaleString()} deep-checked · ${ck.passed} new passing`;
+    };
+    note();
     for (const u of todo) {
       if (this.stopRequested) break;
       this.progress.current = u.address;
       try {
         const q = await this.quickScreen(u);
-        if (!q.pass) { screened[u.address] = { at: Date.now(), reasons: q.reasons }; this.progress.screenedOut++; }
+        if (!q.pass) { screened[u.address] = { at: Date.now(), reasons: q.reasons }; this.progress.screenedOut = (this.progress.screenedOut || 0) + 1; if (ck) ck.out++; }
         else {
           const prev = this.analyses.get(u.address)?.meta;
           const meta = { ...(prev || {}), displayName: prev?.displayName || u.displayName, source: prev?.source || (u.lb ? 'leaderboard' : 'stocks') };
           const a = await this.analyzeWallet(u.address, meta, { portfolio: q.portfolio });
           screened[u.address] = { at: Date.now(), analysed: true, share: a.metrics.stocks?.share };
+          if (ck) ck.deep++;
         }
-      } catch (e) { this.progress.errors.push(`${u.address}: ${e.message}`); }
-      this.progress.done++;
-      if (this.progress.done % 20 === 0) { this.saveStocksUniverse(); await this.checkFunders(); this.computeEntities(); }
+      } catch (e) {
+        // Remember failures too, so one bad wallet can't come back in every batch forever.
+        screened[u.address] = { at: Date.now(), error: e.message };
+        this.progress.errors.push(`${u.address}: ${e.message}`);
+        if (this.progress.errors.length > 200) this.progress.errors.splice(0, 100);
+      }
+      if (ck) { ck.done++; note(); } else this.progress.done++;
+      if (++n % 20 === 0) { this.saveStocksUniverse(); await this.checkFunders(); this.computeEntities(); tally?.(); note(); }
     }
     this.progress.current = null;
     this.saveStocksUniverse();
@@ -605,7 +619,7 @@ export class Scanner {
     this.running = true;
     this.stopRequested = false;
     this.abort = new AbortController();
-    this.progress = { phase: `Downloading ${p.files.length} hourly files (${p.gb.toFixed(1)} GB)`, job: 'stocks', mode: 's3', done: 0, total: p.files.length, current: null, errors: [], startedAt: Date.now(), bytes: 0, traders: 0 };
+    this.progress = { phase: `Downloading ${p.files.length} hourly files (${p.gb.toFixed(1)} GB)`, job: 'stocks', mode: 's3', stage: 'download', done: 0, total: p.files.length, current: null, errors: [], startedAt: Date.now(), bytes: 0, traders: 0 };
     (async () => {
       try {
         await this.loadMeta();
@@ -622,11 +636,12 @@ export class Scanner {
           this.progress.traders = agg.size;
           if (!this.stopRequested) this.progress.phase = `Downloading hourly files: ${(this.progress.bytes / 1e9).toFixed(1)} of ${p.gb.toFixed(1)} GB, ${agg.size.toLocaleString()} stock traders so far`;
         }
-        this.addToPool([...agg.values()].map((w) => ({ ...w, s3: true })));
+        // Keep only the 3 biggest markets per wallet: the pool is saved to disk and can hold tens of thousands.
+        const slim = (w) => ({ ...w, coins: Object.fromEntries(Object.entries(w.coins).sort((x, y) => y[1] - x[1]).slice(0, 3)), s3: true });
+        this.addToPool([...agg.values()].map(slim));
         this.stocksUniverse.lastS3 = { at: Date.now(), days: p.days, files: this.progress.done, bytes: this.progress.bytes, fills, traders: agg.size };
         this.saveStocksUniverse();
-        const mine = new Set(agg.keys());
-        while (!this.stopRequested && await this.screenStockPool(maxAgeHours, { only: (u) => mine.has(u.address) }) > 0) { /* next batch */ }
+        if (!this.stopRequested) await this.checkArchiveWallets(maxAgeHours);
         this.progress.phase = this.stopRequested ? 'stopped' : 'done';
       } catch (e) {
         this.progress.phase = 'error';
@@ -637,6 +652,54 @@ export class Scanner {
       }
     })();
     return { started: true, files: p.files.length, gb: p.gb };
+  }
+
+  // Archive wallets not checked yet (biggest stock traders first). Survives restarts: it is read from the saved pool.
+  archiveTodo(maxAgeHours = this.config.stocksScan.maxAgeHours) {
+    const screened = this.stocksUniverse.screened || {};
+    const fresh = (t) => t && Date.now() - t < maxAgeHours * 3600e3;
+    return (this.stocksUniverse.pool || []).filter((u) => u.s3 && !fresh(screened[u.address]?.at) && !fresh(this.analyses.get(u.address)?.scannedAt));
+  }
+
+  // Quick check then deep check of every archive wallet, with one running count for the whole run (not per batch).
+  async checkArchiveWallets(maxAgeHours = this.config.stocksScan.maxAgeHours) {
+    const total = this.archiveTodo(maxAgeHours).length;
+    const start = new Set(this.stocksRanking().finalists.map((r) => r.metrics.address));
+    this.progress = { ...this.progress, stage: 'check', check: { total, done: 0, out: 0, deep: 0, passed: 0 }, done: 0, total };
+    const tally = () => {
+      const fin = this.stocksRanking().finalists;
+      this.progress.check.passed = fin.filter((r) => !start.has(r.metrics.address)).length;
+    };
+    while (!this.stopRequested && await this.screenStockPool(maxAgeHours, { only: (u) => u.s3, tally })) { /* next batch */ }
+    tally();
+    // stopped: the user pressed Stop, so a restart must not start it again on its own (Continue still does).
+    this.stocksUniverse.lastS3 = { ...(this.stocksUniverse.lastS3 || {}), checkedAt: Date.now(), passed: this.progress.check.passed, stopped: this.stopRequested };
+    this.saveStocksUniverse();
+  }
+
+  // The Continue button, and the automatic resume on start: checks archive wallets left over from an earlier run.
+  async resumeArchive() {
+    if (this.running) return { started: false, reason: 'a search or update is already running' };
+    const left = this.archiveTodo().length;
+    if (!left) return { started: false, reason: 'every archive wallet is already checked' };
+    this.running = true;
+    this.stopRequested = false;
+    this.progress = { phase: 'Checking archive wallets', job: 'stocks', mode: 's3', stage: 'check', done: 0, total: left, current: null, errors: [], startedAt: Date.now() };
+    (async () => {
+      try {
+        await this.loadMeta();
+        this.stocksUniverse.markets ||= await this.stockMarkets().catch(() => []);
+        await this.checkArchiveWallets();
+        this.progress.phase = this.stopRequested ? 'stopped' : 'done';
+      } catch (e) {
+        this.progress.phase = 'error';
+        this.progress.errors.push(e.message);
+      } finally {
+        this.progress.current = null;
+        this.running = false;
+      }
+    })();
+    return { started: true, left };
   }
 
   saveStocksUniverse() {

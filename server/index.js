@@ -110,6 +110,8 @@ const routes = {
     if (r.steps[0].ok) saveCreds(creds);
     return r;
   },
+  'GET /api/s3/pending': () => ({ left: scanner.archiveTodo().length, last: scanner.stocksUniverse?.lastS3 || null }),
+  'POST /api/s3/continue': () => scanner.resumeArchive(),
   'POST /api/s3/forget': () => { fs.rmSync(awsFile, { force: true }); return { saved: false }; },
   'POST /api/scan/stop': () => scanner.stop(),
   'GET /api/signals': () => scanner.signalsView(),
@@ -176,4 +178,6 @@ setInterval(() => { scanner.refreshLive(scanner.running ? Object.keys(scanner.fo
 stream.start();
 if (scanner.analyses.size) scanner.refreshLive().catch(() => {});
 // First start with no data: check the leaderboard for stock traders.
-if (process.env.HL_AUTOSCAN === '1' || (!scanner.analyses.size && process.env.HL_AUTOSCAN !== '0')) scanner.runStocksScan({ mode: 'leaderboard' });
+// An archive check cut short by a restart picks up where it stopped (no new download).
+if (process.env.HL_AUTOSCAN !== '0' && !scanner.stocksUniverse?.lastS3?.stopped && scanner.archiveTodo().length) scanner.resumeArchive();
+else if (process.env.HL_AUTOSCAN === '1' || (!scanner.analyses.size && process.env.HL_AUTOSCAN !== '0')) scanner.runStocksScan({ mode: 'leaderboard' });
