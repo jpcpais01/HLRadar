@@ -245,3 +245,5 @@ details.fold details.fold > summary { font-size: 15px; }
 .s3detail { margin-top: 10px; font-size: 12px; display: grid; gap: 8px; overflow-wrap: anywhere; }
 .s3detail .mono { font-size: 11.5px; }
 .s3step > div { margin: 2px 0 0 18px; }
+.act { font-weight: 500; }
+.act.close { color: var(--muted, #9aa0a6); }

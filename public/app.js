@@ -147,86 +147,18 @@ const alertMsg = (m) => { const el = $('#fmsg'); if (el) el.textContent = m; els
 const walletLink = (a) => `<a href="#" data-w="${a}" class="mono">${short(a)}</a>${FOLLOW_NAMES[a] ? ` <span class="muted">${esc(FOLLOW_NAMES[a])}</span>` : ''}`;
 const bindWalletLinks = (el) => el.querySelectorAll('[data-w]').forEach((x) => x.onclick = (e) => { e.preventDefault(); openWallet(x.dataset.w); });
 
-// Sum a list of trade events per wallet (for compact alert cards).
-function byWallet(events) {
-  const m = new Map();
-  for (const e of events) {
-    const w = m.get(e.address) || { address: e.address, notional: 0, qty: 0, first: e.time, last: e.lastTime ?? e.time, n: 0 };
-    w.notional += e.notional; w.qty += e.qty; w.n++;
-    w.first = Math.min(w.first, e.time); w.last = Math.max(w.last, e.lastTime ?? e.time);
-    m.set(e.address, w);
-  }
-  return [...m.values()];
-}
 // Short local timestamp, e.g. "Nov 26, 14:05".
 const when = (t) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-// Duration in ms as "45m", "3.2h", "1.5d".
-const span = (ms) => hold(ms / 3600e3);
-const until = (a, b) => (new Date(a).toDateString() === new Date(b).toDateString()
-  ? new Date(b).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : when(b));
 
-// Recent clustered entry: 2+ followed traders opened the same coin and side in the last window.
-function clusterCard(a, win) {
-  const ws = byWallet(a.events).sort((x, y) => x.first - y.first);
-  const first = Math.min(...ws.map((w) => w.first));
-  const latest = Math.max(...ws.map((w) => w.first));
-  const lastFill = Math.max(...ws.map((w) => w.last));
-  const line = (w) => {
-    const t = w.last - w.first > 5 * 60e3
-      ? `${when(w.first)} to ${until(w.first, w.last)} <span class="muted">(${w.n > 1 ? `${w.n} entries, ` : 'filled over '}${span(w.last - w.first)})</span>`
-      : when(w.first);
-    return `<div class="aw">${walletLink(w.address)}<span>${usd(w.notional)} @ ${f2(w.notional / w.qty, 4)}</span><span title="${ago(w.first)}">${t}</span></div>`;
-  };
-  const tight = a.tight.n >= 2
-    ? `<span class="chip strong" title="the most traders whose first entry falls inside one ${win}-minute window">${a.tight.n} in ${span(Math.max(a.tight.spanMs, 60e3))}</span>` : '';
-  return `
-    <div class="card alert ${a.clustered ? 'tight' : ''}"><div style="display:flex;justify-content:space-between;gap:8px"><b>${coinName(a.coin)} ${sideChip(a.side)} ${tight}</b><span class="muted" title="most recent fill: ${new Date(lastFill).toLocaleString()}">last added ${ago(lastFill)}</span></div>
-    <div>${a.entities} followed traders opened ${usd(a.notional)} total · <span class="${a.stillHolding === a.entities ? 'pos' : 'warn'}">${a.stillHolding} of ${a.entities} still holding</span></div>
-    <div class="muted" style="font-size:12px;margin:2px 0 6px">Got in ${span(latest - first)} apart: first ${when(first)}, last to join ${when(latest)}</div>
-    <div class="awl">${ws.map(line).join('')}</div></div>`;
-}
-
-// Current consensus on one coin among followed traders.
-function signalCard(r, win) {
-  const agreeSide = r.side > 0 ? r.long : r.short;
-  const holders = r.holders;
-  const conflict = r.against > 0;
-  const move = r.moveFromEntry;
-  const tight = agreeSide.tight;
-  const known = holders.filter((h) => h.side === r.side && h.opened).length;
-  const missing = agreeSide.wallets - known;
-  const entryLine = known >= 2
-    ? (tight.n >= 2
-      ? `<b>${tight.n} of ${r.agree}</b> got in within ${span(Math.max(tight.spanMs, 60e3))} (${when(tight.from)} to ${until(tight.from, tight.to)})${agreeSide.spreadMs > tight.spanMs ? `; all entries span ${span(agreeSide.spreadMs)}` : ''}`
-      : `Entries spread over ${span(agreeSide.spreadMs)}, none within ${win} min of each other`) + (missing ? ` · ${missing} entry time${missing > 1 ? 's' : ''} unknown` : '')
-    : `Entry time${agreeSide.wallets > 1 ? 's' : ''} unknown for ${missing} of ${agreeSide.wallets} wallets (opened before the analysed history; re-analyse to update)`;
-  const row = (h) => `<tr class="${h.side === r.side ? '' : 'against'}">
-      <td class="l">${star(h.address)} ${walletLink(h.address)}</td><td>${sideChip(h.side)}</td>
-      <td>${usd(h.notional)}${isNum(h.exposure) ? ` <span class="muted">${f2(h.exposure, 1)}x eq</span>` : ''}</td>
-      <td>${f2(h.entryPx, 4)}</td><td title="${h.opened ? new Date(h.opened).toLocaleString() : ''}">${h.opened ? (Date.now() - h.opened < 2 * 86400e3 ? when(h.opened) : ago(h.opened)) : '–'}</td>
-      <td class="${sgn(h.uPnl)}">${usd(h.uPnl)}</td></tr>`;
-  return `<div class="card sig ${r.status}">
-    <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">
-      <b style="font-size:15px">${coinName(r.coin)} ${sideChip(r.side)} ${conflict ? `<span class="chip short" title="followed traders on the other side">${r.agree} vs ${r.against}</span>` : `<span class="chip long">${r.agree} agree</span>`} ${r.clustered ? '<span class="chip strong">clustered entry</span>' : ''}${r.fresh ? '' : ' <span class="chip" title="no agreeing entry in the fresh window">old</span>'}</b>
-      <span class="muted">mark ${f2(r.mark, 4)} ${isNum(r.change24h) ? `<span class="${sgn(r.change24h)}">${pct(r.change24h)} 24h</span>` : ''}</span>
-    </div>
-    <div style="margin:4px 0">${r.agree} followed trader${r.agree > 1 ? 's' : ''} ${r.side > 0 ? 'long' : 'short'} ${usd(agreeSide.notional)} · avg entry <b>${f2(r.avgEntry, 4)}</b> · price <span class="${sgn(move)}">${isNum(move) ? (move >= 0 ? '+' : '') + pct(move, 2) : '–'}</span> ${isNum(move) ? (move >= 0 ? 'in their favour' : 'against them') : ''} · open PnL <span class="${sgn(agreeSide.uPnl)}">${usd(agreeSide.uPnl)}</span></div>
-    <div class="muted" style="font-size:12px;margin-bottom:6px">${entryLine}</div>
-    <div class="tablewrap"><table class="mini"><thead><tr><th class="l">Wallet</th><th>Side</th><th>Size</th><th>Entry</th><th>Opened</th><th>Open PnL</th></tr></thead><tbody>${holders.map(row).join('')}</tbody></table></div>
-  </div>`;
-}
-
-// ---------- Copy page: every trade of followed wallets, or where they agree ----------
-let SIG_MODE = (() => { try { return localStorage.getItem('hlr.copyView') || 'copy'; } catch { return 'copy'; } })();
-let COPY_FILTER = { wallet: '', kind: '', minUsd: 0 };
+// ---------- Copy page: what the followed wallets hold now, and their latest moves ----------
+let COPY_FILTER = { wallet: '', minUsd: 0 };
 // Stocks & ETFs only: hides every crypto / commodity position and trade in both Copy views.
 const SIG_STOCKS = true;
 const isStockCls = (cls) => cls === 'index' || cls === 'equity';
 function stocksOnly(c) {
   if (!SIG_STOCKS) return c;
   const positions = Object.fromEntries(Object.entries(c.positions || {}).map(([a, ps]) => [a, ps.filter((p) => isStockCls(p.cls))]));
-  return { ...c, rows: c.rows.filter((r) => isStockCls(r.cls)), events: c.events.filter((e) => isStockCls(e.cls)),
-    clusters: c.clusters.filter((g) => isStockCls(g.cls ?? g.events?.[0]?.cls)), positions };
+  return { ...c, events: c.events.filter((e) => isStockCls(e.cls)), positions };
 }
 
 // Joins the separate fills of one trade: same wallet, asset, side and action, each fill within JOIN_MIN minutes of
@@ -247,6 +179,7 @@ function joinTrades(events) {
       g.equityPct = (g.equityPct || 0) + (e.equityPct || 0);
       if (e.pnl != null) g.pnl = (g.pnl || 0) + e.pnl;
       g.lastTime = e.time;
+      g.endPos = e.endPos;
       g.fills.push(e);
       continue;
     }
@@ -257,62 +190,74 @@ function joinTrades(events) {
   return out;
 }
 
+// Plain words for a trade: Opened / Added to / Trimmed / Closed / Flipped to, from the position before and after.
+const FLAT = 1e-9;
+function actionWords(e) {
+  if (e.kind === 'open') {
+    if (e.flip) return 'Flipped to';
+    return e.startPos != null && Math.abs(e.startPos) > FLAT ? 'Added to' : 'Opened';
+  }
+  return e.endPos != null && Math.abs(e.endPos) > FLAT ? 'Trimmed' : 'Closed';
+}
+const DUST_USD = 100; // positions smaller than this (or under 0.5% of the wallet) are leftovers, not trades to copy
+const isDust = (p) => p.notional < DUST_USD || (p.equity > 0 && p.notional / p.equity < 0.005);
+
 function renderCopy(el, c, head) {
-  const holding = (addr, coin, side) => (c.positions[addr] || []).some((p) => p.coin === coin && p.side === side);
+  const holding = (addr, coin, side) => (c.positions[addr] || []).some((p) => p.coin === coin && p.side === side && !isDust(p));
   const ev = joinTrades(c.events);
-  const allPos = Object.entries(c.positions).flatMap(([address, ps]) => ps.map((p) => ({ ...p, address, equity: c.followed.find((w) => w.address === address)?.accountValue })));
-  const opens = ev.filter((e) => e.kind === 'open').length;
+  const equity = Object.fromEntries(c.followed.map((w) => [w.address, w.accountValue]));
+  const pos = Object.entries(c.positions).flatMap(([address, ps]) => ps.map((p) => ({ ...p, address, equity: equity[address] })));
+  const open = pos.filter((p) => !isDust(p));
+  const dust = pos.length - open.length;
+  const move = (side, from, to) => (from && to ? side * (to / from - 1) : null);
+  const signed = (m) => (isNum(m) ? `<span class="${sgn(m)}">${m >= 0 ? '+' : ''}${pct(m, 2)}</span>` : '–');
   el.innerHTML = `${head}
     <div class="stats">
-      <div title="${opens} opens or adds, ${ev.length - opens} closes"><b>${ev.length}</b><span>trades, last ${c.freshHours}h</span></div>
-      <div><b>${allPos.length}</b><span>open positions</span></div>
-      <div><b>${usd(allPos.reduce((s, p) => s + p.notional, 0))}</b><span>held in total</span></div>
+      <div><b>${c.followed.length}</b><span>wallets followed</span></div>
+      <div><b>${open.length}</b><span>open positions</span></div>
+      <div><b>${ev.length}</b><span>moves, last ${c.freshHours}h</span></div>
     </div>
-    <h2>Open now</h2>
+    <h2>Open now ${tip('Every stock and ETF position the wallets you follow hold right now, newest first. P&L is the price move since their entry, + = in their favour.')}${dust ? ` <span class="muted" style="font-size:12px;font-weight:400" title="Positions under $${DUST_USD} or under 0.5% of the wallet: leftovers, not trades">${dust} tiny hidden</span>` : ''}</h2>
     <div class="card" id="cpos"></div>
-    <h2>Trades</h2>
+    <h2>Latest moves ${tip(`Every stock and ETF trade they made in the last ${c.freshHours}h. Pieces of one trade (same wallet, asset and side, minutes apart) are joined into one row.`)}</h2>
     <div class="filters">
-      <select id="cwallet"><option value="">All followed wallets</option>${c.followed.map((w) => `<option value="${w.address}" ${COPY_FILTER.wallet === w.address ? 'selected' : ''}>${short(w.address)}${w.name ? ` ${esc(w.name)}` : ''}</option>`).join('')}</select>
-      <select id="ckind"><option value="">Opens and closes</option><option value="open" ${COPY_FILTER.kind === 'open' ? 'selected' : ''}>Opens/adds only</option><option value="close" ${COPY_FILTER.kind === 'close' ? 'selected' : ''}>Closes only</option></select>
+      <select id="cwallet"><option value="">All wallets</option>${c.followed.map((w) => `<option value="${w.address}" ${COPY_FILTER.wallet === w.address ? 'selected' : ''}>${short(w.address)}${w.name ? ` ${esc(w.name)}` : ''}</option>`).join('')}</select>
       <label class="muted" title="Hide trades smaller than this">min $ <input id="cmin" type="number" step="1000" value="${COPY_FILTER.minUsd || ''}" placeholder="0" class="inp" style="width:110px"/></label>
     </div>
     <div class="card" id="cfeed"></div><div id="cmore" style="margin-top:10px"></div>`;
+  table($('#cpos'), open, [
+    { key: 'opened', label: 'Opened', l: true, fmt: (p) => (p.opened ? `${when(p.opened)} <span class="muted">${ago(p.opened)}</span>` : '<span class="muted">earlier</span>') },
+    { key: 'address', label: 'Wallet', l: true, fmt: (p) => `${star(p.address)} ${walletLink(p.address)}` },
+    { key: 'coin', label: 'Asset', l: true, fmt: (p) => `<b>${coinName(p.coin)}</b>` },
+    { key: 'side', label: 'Side', fmt: (p) => sideChip(p.side) },
+    { key: 'entryPx', label: 'Entry', fmt: (p) => f2(p.entryPx, 4) },
+    { key: 'markPx', label: 'Now', fmt: (p) => f2(p.markPx, 4) },
+    { key: 'move', label: 'P&L', fmt: (p) => signed(move(p.side, p.entryPx, p.markPx)), sort: (p) => move(p.side, p.entryPx, p.markPx) },
+    { key: 'eqPct', label: '% of wallet', fmt: (p) => (p.equity ? pct(p.notional / p.equity, 0) : '–'), sort: (p) => (p.equity ? p.notional / p.equity : null), tip: 'position size as a share of the wallet\'s equity: copy the same share of yours' },
+    { key: 'notional', label: 'Size', fmt: (p) => usd(p.notional) },
+  ], { sortKey: 'opened', onClick: (p) => openWallet(p.address), empty: 'The wallets you follow hold no stocks or ETFs right now.' });
   let showAll = false;
   const draw = () => {
-    const all = ev.filter((e) => (!COPY_FILTER.wallet || e.address === COPY_FILTER.wallet) && (!COPY_FILTER.kind || e.kind === COPY_FILTER.kind) && e.notional >= (COPY_FILTER.minUsd || 0));
+    const all = ev.filter((e) => (!COPY_FILTER.wallet || e.address === COPY_FILTER.wallet) && e.notional >= (COPY_FILTER.minUsd || 0));
     const rows = showAll ? all : [...all].sort((a, b) => b.time - a.time).slice(0, 30);
     $('#cmore').innerHTML = all.length > 30 ? `<button class="btn sm" id="cmorebtn">${showAll ? 'Show latest 30' : `Show all ${all.length}`}</button>` : '';
     $('#cmorebtn')?.addEventListener('click', () => { showAll = !showAll; draw(); });
     table($('#cfeed'), rows, [
       { key: 'time', label: 'When', l: true, fmt: (e) => `${when(e.time)} <span class="muted">${ago(e.time)}</span>` },
       { key: 'address', label: 'Wallet', l: true, fmt: (e) => `${star(e.address)} ${walletLink(e.address)}` },
+      { key: 'kind', label: 'Did', l: true, fmt: (e) => `<span class="act ${e.kind}">${actionWords(e)}</span> ${sideChip(e.side)}${e.fills.length > 1 ? ` <span class="muted" title="${e.fills.length} pieces joined, ${when(e.time)} to ${when(e.lastTime)}: ${e.fills.map((f) => usd(f.notional)).join(', ')}">×${e.fills.length}</span>` : ''}`, sort: (e) => (e.kind === 'open' ? 1 : 0) },
       { key: 'coin', label: 'Asset', l: true, fmt: (e) => `<b>${coinName(e.coin)}</b>` },
-      { key: 'kind', label: 'Action', fmt: (e) => `${e.kind === 'open' ? (e.flip ? 'Flip to' : 'Open/add') : 'Close'} ${sideChip(e.side)}${e.fills.length > 1 ? ` <span class="muted" title="${e.fills.length} separate trades joined, ${when(e.time)} to ${when(e.lastTime)}: ${e.fills.map((f) => usd(f.notional)).join(', ')}">×${e.fills.length}</span>` : ''}` },
       { key: 'notional', label: 'Size', fmt: (e) => usd(e.notional) },
-      { key: 'equityPct', label: '% equity', fmt: (e) => pct(e.equityPct, 0) },
-      { key: 'avgPx', label: 'Avg px', fmt: (e) => f2(e.avgPx, 4) },
-      { key: 'mark', label: 'Mark now', fmt: (e) => f2(c.marks[e.coin], 4), sort: (e) => c.marks[e.coin] },
-      { key: 'move', label: 'Since', fmt: (e) => { const m = c.marks[e.coin] && e.avgPx ? e.side * (c.marks[e.coin] / e.avgPx - 1) : null; return e.kind === 'open' && isNum(m) ? `<span class="${sgn(m)}">${m >= 0 ? '+' : ''}${pct(m, 2)}</span>` : ''; }, tip: 'for opens: price move since their avg fill, + = in their favour' },
-      { key: 'pnl', label: 'Realized', fmt: (e) => (e.kind === 'close' ? usd(e.pnl) : ''), cls: (e) => (e.kind === 'close' ? sgn(e.pnl) : '') },
-      { key: 'held', label: 'Still in', fmt: (e) => (e.kind === 'open' ? (holding(e.address, e.coin, e.side) ? '<span class="chip long">holding</span>' : '<span class="chip">closed</span>') : ''), sort: (e) => (e.kind === 'open' ? +holding(e.address, e.coin, e.side) : -1) },
-    ], { sortKey: 'time', onClick: (e) => openWallet(e.address), empty: `No trades by followed wallets in the last ${c.freshHours}h (or positions not refreshed yet).` });
+      { key: 'equityPct', label: '% of wallet', fmt: (e) => pct(e.equityPct, 0) },
+      { key: 'avgPx', label: 'Price', fmt: (e) => f2(e.avgPx, 4) },
+      { key: 'move', label: 'Since', fmt: (e) => (e.kind === 'open' ? signed(move(e.side, e.avgPx, c.marks[e.coin])) : ''), sort: (e) => (e.kind === 'open' ? move(e.side, e.avgPx, c.marks[e.coin]) : null), tip: 'for opens and adds: price move since, + = in their favour' },
+      { key: 'pnl', label: 'Profit', fmt: (e) => (e.kind === 'close' ? usd(e.pnl) : ''), cls: (e) => (e.kind === 'close' ? sgn(e.pnl) : ''), tip: 'for closes: the profit they took' },
+      { key: 'held', label: 'Now', fmt: (e) => (e.kind === 'open' ? (holding(e.address, e.coin, e.side) ? '<span class="chip long">still in</span>' : '<span class="chip">out</span>') : ''), sort: (e) => (e.kind === 'open' ? +holding(e.address, e.coin, e.side) : -1) },
+    ], { sortKey: 'time', onClick: (e) => openWallet(e.address), empty: `No stock or ETF trades by the wallets you follow in the last ${c.freshHours}h.` });
   };
   draw();
   $('#cwallet').onchange = (e) => { COPY_FILTER.wallet = e.target.value; draw(); };
-  $('#ckind').onchange = (e) => { COPY_FILTER.kind = e.target.value; draw(); };
   $('#cmin').oninput = (e) => { COPY_FILTER.minUsd = Number(e.target.value) || 0; draw(); };
-  table($('#cpos'), allPos, [
-    { key: 'address', label: 'Wallet', l: true, fmt: (p) => `${star(p.address)} ${walletLink(p.address)}` },
-    { key: 'coin', label: 'Asset', l: true, fmt: (p) => `<b>${coinName(p.coin)}</b>` },
-    { key: 'side', label: 'Side', fmt: (p) => sideChip(p.side) },
-    { key: 'notional', label: 'Notional', fmt: (p) => usd(p.notional) },
-    { key: 'exposure', label: 'x Equity', fmt: (p) => (p.equity ? `${f2(p.notional / p.equity, 2)}x` : '–'), sort: (p) => (p.equity ? p.notional / p.equity : null) },
-    { key: 'entryPx', label: 'Entry', fmt: (p) => f2(p.entryPx, 4) },
-    { key: 'markPx', label: 'Mark', fmt: (p) => f2(p.markPx, 4) },
-    { key: 'uPnl', label: 'Open PnL', fmt: (p) => usd(p.uPnl), cls: (p) => sgn(p.uPnl) },
-    { key: 'leverage', label: 'Lev', fmt: (p) => `${p.leverage}x` },
-    { key: 'opened', label: 'Opened', fmt: (p) => (p.opened ? `${when(p.opened)} <span class="muted">${ago(p.opened)}</span>` : '–') },
-  ], { sortKey: 'opened', empty: 'Followed wallets hold nothing right now.' });
 }
 
 
@@ -386,17 +331,12 @@ async function renderSignals(sig) {
   const c = stocksOnly(raw);
   FOLLOWS = new Set(c.followed.map((w) => w.address));
   FOLLOW_NAMES = Object.fromEntries(c.followed.filter((w) => w.name).map((w) => [w.address, w.name]));
-  const win = c.windowMinutes;
-  const live = c.rows.filter((r) => r.status === 'consensus' || r.status === 'contested');
   const busy = STATUS?.running;
   const job = busy && STATUS.progress.job === 'followed';
   const refreshBtn = `<button class="btn" id="frefresh" ${!c.followed.length || busy ? 'disabled' : ''} title="Re-reads positions and recent trades of every wallet you follow (seconds). Wallets last analysed over a day ago also get a full re-analysis. New trades already arrive live; positions also refresh every 2 minutes on their own.">${job ? `Updating ${STATUS.progress.done}/${STATUS.progress.total}…` : 'Update now'}</button>`;
-  const copy = SIG_MODE === 'copy';
-  const modeToggle = `<div class="seg" role="tablist"><button data-mode="copy" class="${copy ? 'active' : ''}">All trades</button><button data-mode="consensus" class="${copy ? '' : 'active'}">Where they agree</button></div>`;
-  const head = `${pageHead({ label: 'copy', title: copy ? 'Every <em>trade</em> they make' : 'Where they <em>agree</em>',
-    lede: copy ? `Stock and ETF trades by the ${c.followed.length || ''} wallet${c.followed.length === 1 ? '' : 's'} you follow in the last ${c.freshHours}h, and what they hold right now.`
-      : `Stocks that 2 or more of the wallets you follow hold on the same side right now.`,
-    actions: `<span id="livedot" class="livedot"></span><button class="btn ${ALERTS ? 'on' : ''}" id="alerts" title="Beep and show a desktop notification on every new stock trade">${ALERTS ? 'Alerts on' : 'Alerts off'}</button>${modeToggle}${refreshBtn}<span id="fmsg" class="muted" style="font-size:12px"></span>` })}
+  const head = `${pageHead({ label: 'copy', title: 'What to <em>copy</em>',
+    lede: `What the ${c.followed.length || ''} wallet${c.followed.length === 1 ? '' : 's'} you follow hold in stocks and ETFs right now, and every trade they made in the last ${c.freshHours}h. New trades appear the moment they happen.`,
+    actions: `<span id="livedot" class="livedot"></span><button class="btn ${ALERTS ? 'on' : ''}" id="alerts" title="Beep and show a desktop notification on every new stock trade">${ALERTS ? 'Alerts on' : 'Alerts off'}</button>${refreshBtn}<span id="fmsg" class="muted" style="font-size:12px"></span>` })}
     <div id="livefills" class="livefills"></div>`;
   if (!c.followed.length) {
     const rank = await api('/api/stocks');
@@ -406,58 +346,11 @@ async function renderSignals(sig) {
       <div style="display:flex;gap:8px;flex-wrap:wrap">${core.length ? `<button class="btn primary" id="followcore">Follow the top ${Math.min(10, core.length)} trader${core.length > 1 ? 's' : ''}</button>` : ''}
       <input id="faddr" placeholder="or paste a 0x… address" class="inp"/><button class="btn" id="fadd">Follow</button></div></div>`;
     $('#followcore')?.addEventListener('click', () => setFollow(core.slice(0, 10).map((r) => r.address), true));
-  } else if (copy) {
+  } else {
     renderCopy(el, c, head);
     el.insertAdjacentHTML('beforeend', followedBlock);
     drawFollowed(c);
-  } else {
-    el.innerHTML = `${head}
-      <div class="stats">
-        <div><b>${live.filter((r) => r.status === 'consensus').length}</b><span>all on one side</span></div>
-        <div title="followed traders on both sides"><b>${live.filter((r) => r.status === 'contested').length}</b><span>split</span></div>
-        <div title="2+ followed traders got in within ${win} min of each other"><b>${c.clusters.filter((x) => x.clustered).length}</b><span>bought together</span></div>
-      </div>
-      <h2>Held by 2 or more</h2>
-      <div id="sigs" class="grid sigs">${live.length ? live.map((r) => signalCard(r, win)).join('') : '<div class="empty">No asset is held by 2+ followed traders on the same side right now.</div>'}</div>
-      <h2>Bought together (last ${c.freshHours}h) ${tip(`2+ followed traders opening the same asset in the same direction. Tight clusters (within ${win} min) come first.`)}</h2>
-      <div id="alerts" class="grid cols-2">${c.clusters.length ? c.clusters.map((a) => clusterCard(a, win)).join('') : '<div class="empty">No shared entries in the window.</div>'}</div>
-      <h2>Every position ${tip('Including assets only one followed trader holds, and splits. Click a row for the holders.')}</h2>
-      <div id="cons" class="card"></div><div id="holders"></div>
-      ${followedBlock}`;
-    table($('#cons'), c.rows, [
-      { key: 'coin', label: 'Asset', l: true, fmt: (r) => `<b>${coinName(r.coin)}</b>`, sort: (r) => r.coin },
-      { key: 'status', label: 'Status', l: true, fmt: (r) => ({ consensus: '<span class="chip long">consensus</span>', contested: '<span class="chip moderate">contested</span>', split: '<span class="chip short">split</span>', single: '<span class="chip">single</span>' }[r.status]), sort: (r) => -['consensus', 'contested', 'split', 'single'].indexOf(r.status) },
-      { key: 'side', label: 'Side', fmt: (r) => (r.side ? sideChip(r.side) : '<span class="chip">MIXED</span>') },
-      { key: 'agree', label: 'L / S traders', fmt: (r) => `<span class="pos">${r.long.traders}</span> / <span class="neg">${r.short.traders}</span>`, sort: (r) => r.agree * 10 - r.against },
-      { key: 'longN', label: 'Long $', fmt: (r) => usd(r.long.notional), sort: (r) => r.long.notional },
-      { key: 'shortN', label: 'Short $', fmt: (r) => usd(r.short.notional), sort: (r) => r.short.notional },
-      { key: 'avgEntry', label: 'Avg entry', fmt: (r) => f2(r.avgEntry, 4) },
-      { key: 'mark', label: 'Mark', fmt: (r) => f2(r.mark, 4) },
-      { key: 'moveFromEntry', label: 'vs entry', fmt: (r) => (isNum(r.moveFromEntry) ? pct(r.moveFromEntry, 2) : '–'), cls: (r) => sgn(r.moveFromEntry), tip: 'price move since the agreeing side\'s average entry, + = in their favour' },
-      { key: 'spread', label: 'Entry spread', fmt: (r) => { const s = r.side > 0 ? r.long : r.short; return r.side && isNum(s.spreadMs) ? span(s.spreadMs) : '–'; }, sort: (r) => -((r.side > 0 ? r.long : r.short).spreadMs ?? Infinity) },
-      { key: 'change24h', label: '24h', fmt: (r) => pct(r.change24h), cls: (r) => sgn(r.change24h) },
-    ], { sortKey: 'status', empty: 'Followed wallets hold nothing right now (or positions are not refreshed yet).', onClick: (r) => {
-      $('#holders').innerHTML = `<h2>${coinName(r.coin)} holders</h2><div class="card" id="htab"></div>`;
-      table($('#htab'), r.holders, [
-        { key: 'address', label: 'Wallet', l: true, fmt: (h) => `${star(h.address)} ${walletLink(h.address)}` },
-        { key: 'side', label: 'Side', fmt: (h) => sideChip(h.side) },
-        { key: 'notional', label: 'Notional', fmt: (h) => usd(h.notional) },
-        { key: 'exposure', label: 'x Equity', fmt: (h) => `${f2(h.exposure)}x` },
-        { key: 'entryPx', label: 'Entry', fmt: (h) => f2(h.entryPx, 4) },
-        { key: 'uPnl', label: 'Open PnL', fmt: (h) => usd(h.uPnl), cls: (h) => sgn(h.uPnl) },
-        { key: 'leverage', label: 'Lev', fmt: (h) => `${h.leverage}x` },
-        { key: 'opened', label: 'Opened', fmt: (h) => (h.opened ? `${when(h.opened)} <span class="muted">${ago(h.opened)}</span>` : '–') },
-      ], { sortKey: 'notional' });
-      bindWalletLinks($('#holders'));
-      $('#holders').scrollIntoView({ behavior: 'smooth' });
-    } });
-    drawFollowed(c);
   }
-  el.querySelectorAll('[data-mode]').forEach((b) => b.onclick = () => {
-    SIG_MODE = b.dataset.mode;
-    try { localStorage.setItem('hlr.copyView', SIG_MODE); } catch { /* per-browser convenience only */ }
-    renderSignals(raw);
-  });
   bindWalletLinks(el);
   paintLive();
   $('#alerts')?.addEventListener('click', async () => {
